@@ -1,0 +1,249 @@
+<?php
+
+declare(strict_types=1);
+
+namespace MxPackages\Modx;
+
+use MxPackages\Log\Logger;
+use MxPackages\Support\Files;
+
+/**
+ * Низкоуровневые операции с transport-пакетами MODX: поставить готовый архив,
+ * снести пакет, прочитать установленные версии.
+ *
+ * ⚠️ Установка идёт через процессоры `workspace/packages/*`, а не через
+ * `newObject('transport.modTransportPackage')`: на MODX 2 в CLI ручное создание
+ * объекта падает с `Class 'modTransportPackage_mysql' not found`. Процессорам
+ * нужен пользователь с правом `packages` — вызывающий выставляет `$modx->user`.
+ */
+class Installer
+{
+    /** @var \modX */
+    protected $modx;
+
+    /** @var Logger */
+    private $logger;
+
+    /** @var array<int, callable> */
+    private $afterInstall;
+
+    /**
+     * @param array<int, callable> $afterInstall `function (\modX $modx, string $signature): string`
+     */
+    public function __construct(\modX $modx, Logger $logger, array $afterInstall = [])
+    {
+        $this->modx = $modx;
+        $this->logger = $logger;
+        $this->afterInstall = $afterInstall;
+    }
+
+    /**
+     * Снять пакеты по именам.
+     *
+     * ⚠️ Порядок процессоров важен. `version/remove` сносит строку, zip и
+     * распаковку, но **элементы пакета оставляет на месте**. Снимает элементы
+     * только `uninstall`, и ему нужен ещё не удалённый архив, поэтому сначала
+     * uninstall, потом version/remove.
+     *
+     * Снимается самая старшая установленная версия — так же поступает админка:
+     * uninstall исторических версий снёс бы элементы, которыми владеет актуальная.
+     * Записи и архивы убираются у всех версий.
+     *
+     * @param array<int, string> $packages Имена пакетов (package_name).
+     * @return array<string, string> имя пакета => результат
+     */
+    public function uninstall(array $packages): array
+    {
+        $output = [];
+        foreach ($packages as $packageName) {
+            $newest = null;
+            foreach ($this->installedRows($packageName) as $package) {
+                if ($newest === null || version_compare($package->getComparableVersion(), $newest->getComparableVersion(), '>')) {
+                    $newest = $package;
+                }
+            }
+            if ($newest === null) {
+                $output[$packageName] = 'не установлен';
+                continue;
+            }
+
+            $signature = (string) $newest->get('signature');
+            $res = $this->modx->runProcessor('workspace/packages/uninstall', ['signature' => $signature]);
+            if ($res->isError()) {
+                $output[$packageName] = "не удалось снять {$signature}: " . $res->getMessage();
+                $this->logger->error("Не удалось снять {$signature}: " . $res->getMessage());
+                continue;
+            }
+
+            $removed = 0;
+            foreach ($this->rows($packageName, false) as $package) {
+                $res = $this->modx->runProcessor('workspace/packages/version/remove', [
+                    'signature' => $package->get('signature'),
+                ]);
+                if (!$res->isError()) {
+                    $removed++;
+                }
+            }
+
+            $output[$packageName] = "снят ({$signature}), удалено версий: {$removed}";
+            $this->logger->info("Пакет {$packageName} снят ({$signature})");
+        }
+
+        return $output;
+    }
+
+    /**
+     * Версия пакета, установленная сейчас (максимальная среди установленных строк).
+     *
+     * Имя сравнивается регистронезависимо: на одном сайте живут `SendIt` и
+     * `sendit` — разные строки одного пакета.
+     *
+     * @return string|null Сравнимая версия («2.8.5-pl») либо null, если не стоит.
+     */
+    public function installedVersion(string $packageName): ?string
+    {
+        $latest = null;
+        foreach ($this->installedRows($packageName) as $package) {
+            $version = $package->getComparableVersion();
+            if ($latest === null || version_compare($version, $latest, '>')) {
+                $latest = $version;
+            }
+        }
+
+        return $latest;
+    }
+
+    /**
+     * @return array<int, object> modTransportPackage, все установленные версии
+     */
+    public function installedRows(string $packageName): array
+    {
+        return $this->rows($packageName, true);
+    }
+
+    /**
+     * Поставить пакет из готового архива.
+     *
+     * Архив копируется в `core/packages/`, регистрируется процессором scanlocal
+     * (он пропускает уже известные signature) и ставится процессором install.
+     *
+     * @param string $signature   Signature без `.transport.zip`.
+     * @param string $archivePath Путь к архиву-источнику.
+     * @return array{success: bool, message: string}
+     */
+    public function installArchive(string $signature, string $archivePath): array
+    {
+        if (!is_readable($archivePath)) {
+            return ['success' => false, 'message' => "архив недоступен: {$archivePath}"];
+        }
+
+        $target = $this->packagesPath() . $signature . '.transport.zip';
+        $same = is_readable($target) && hash_file('sha256', $target) === hash_file('sha256', $archivePath);
+        if (realpath($archivePath) !== realpath($target) && !@copy($archivePath, $target)) {
+            return ['success' => false, 'message' => "не удалось скопировать архив в {$target}"];
+        }
+
+        // Ядро разворачивает zip, только если каталога распаковки ещё нет, и
+        // дальше ставит из него. Переизданная под тем же именем сборка (rc)
+        // встала бы из устаревшей распаковки с рапортом об успехе. Архив
+        // изменился — сносим распаковку, ядро развернёт новую.
+        if (!$same) {
+            Files::removeTree($this->packagesPath() . $signature);
+        }
+
+        if (!$this->modx->getObject('transport.modTransportPackage', ['signature' => $signature])) {
+            $scan = $this->modx->runProcessor('workspace/packages/scanlocal');
+            if ($scan->isError()) {
+                return ['success' => false, 'message' => 'scanlocal: ' . $scan->getMessage()];
+            }
+            if (!$this->modx->getObject('transport.modTransportPackage', ['signature' => $signature])) {
+                return ['success' => false, 'message' => "scanlocal не зарегистрировал {$signature}"];
+            }
+        }
+
+        $res = $this->modx->runProcessor('workspace/packages/install', ['signature' => $signature]);
+        if ($res->isError()) {
+            $message = $res->getMessage() ?: 'установка не удалась';
+            $this->logger->error("Не удалось установить {$signature}: {$message}");
+
+            return ['success' => false, 'message' => $message];
+        }
+
+        $this->logger->info("Установлен {$signature}");
+
+        return ['success' => true, 'message' => "{$signature} установлен" . $this->runAfterInstall($signature)];
+    }
+
+    /**
+     * Обработчики проекта после установки (например, приведение кодировки таблиц).
+     *
+     * Сбой обработчика не отменяет установку: пакет уже поставлен. Ошибка уходит
+     * в журнал и в сообщение вызывающему.
+     */
+    private function runAfterInstall(string $signature): string
+    {
+        $notes = '';
+        foreach ($this->afterInstall as $hook) {
+            try {
+                $note = (string) $hook($this->modx, $signature);
+            } catch (\Throwable $e) {
+                $this->logger->error("Обработчик after_install упал на {$signature}: " . $e->getMessage());
+                $note = '⚠️ after_install: ' . $e->getMessage();
+            }
+            if ($note !== '') {
+                $notes .= '; ' . $note;
+            }
+        }
+
+        return $notes;
+    }
+
+    /**
+     * Сравнимая версия из signature: `sendit-2.8.5-pl` → `2.8.5-pl`.
+     *
+     * Повторяет modTransportPackage::getComparableVersion(), но работает со
+     * строкой — нужно для архивов, ещё не зарегистрированных в БД.
+     */
+    public static function versionFromSignature(string $signature): string
+    {
+        $parts = explode('-', $signature);
+        array_shift($parts);
+
+        return str_replace('-ga', '-pl', implode('-', $parts));
+    }
+
+    /** Идентификатор из signature: `sendit-2.8.5-pl` → `sendit`. */
+    public static function identifierFromSignature(string $signature): string
+    {
+        $parts = explode('-', $signature);
+
+        return (string) array_shift($parts);
+    }
+
+    public function packagesPath(): string
+    {
+        return $this->modx->getOption('core_path') . 'packages/';
+    }
+
+    /**
+     * @return array<int, object> modTransportPackage
+     */
+    private function rows(string $packageName, bool $installedOnly): array
+    {
+        $q = $this->modx->newQuery('transport.modTransportPackage');
+        $where = [
+            ['UCASE(' . $this->modx->escape('package_name') . ') = UCASE(' . $this->modx->quote($packageName) . ')'],
+        ];
+        if ($installedOnly) {
+            $where['installed:IS NOT'] = null;
+        }
+        $q->where($where);
+
+        $rows = [];
+        foreach ($this->modx->getIterator('transport.modTransportPackage', $q) as $package) {
+            $rows[] = $package;
+        }
+
+        return $rows;
+    }
+}

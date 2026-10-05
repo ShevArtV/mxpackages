@@ -1,0 +1,55 @@
+<?php
+
+declare(strict_types=1);
+
+namespace MxPackages\Tests\Support;
+
+use MxPackages\Log\Logger;
+use MxPackages\Modx\Installer;
+
+/**
+ * Установщик-протокол: версии из массива, установка только записывается.
+ */
+final class FakeInstaller extends Installer
+{
+    /** @var array<string, string> имя (нижний регистр) => установленная версия */
+    public $versions;
+
+    /** @var array<int, string> */
+    public $installed = [];
+
+    /** @var array<int, string> */
+    public $uninstalled = [];
+
+    /** @var callable|null function (string $signature, FakeInstaller $self): ?string — текст ошибки */
+    public $failWhen;
+
+    public function __construct(\modX $modx, array $versions = [])
+    {
+        parent::__construct($modx, new Logger($modx));
+        $this->versions = $versions;
+    }
+
+    public function installedVersion(string $packageName): ?string
+    {
+        return $this->versions[strtolower($packageName)] ?? null;
+    }
+
+    public function installArchive(string $signature, string $archivePath): array
+    {
+        if ($this->failWhen !== null && ($error = ($this->failWhen)($signature, $this)) !== null) {
+            return ['success' => false, 'message' => $error];
+        }
+        $this->installed[] = $signature;
+        $this->versions[strtolower(self::identifierFromSignature($signature))] = self::versionFromSignature($signature);
+
+        return ['success' => true, 'message' => "{$signature} установлен"];
+    }
+
+    public function uninstall(array $packages): array
+    {
+        $this->uninstalled = array_merge($this->uninstalled, $packages);
+
+        return array_fill_keys($packages, 'снят');
+    }
+}

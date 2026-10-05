@@ -1,0 +1,11 @@
+1.0.0-beta
+==============
+- FEATURE: Реестр пакетов сайта packages.lock.php: версия, signature, провайдер, архив, sha256, размер и зависимости.
+- FEATURE: Установка только из зеркала со сверкой sha256; повторные проходы для пакетов без объявленных зависимостей.
+- FEATURE: Зеркала архивов: локальный каталог, бакет S3 (через aws-cli), HTTP(S) с basic auth (только чтение).
+- FEATURE: CLI-команды status, install, reinstall, add, update, remove, lock, publish, warm, prune и providers.
+- FEATURE: Удаление пакета оформляется миграцией mxMigrations, чтобы снятие повторилось на всех сайтах.
+- FEATURE: Синхронизация провайдеров с файлом providers.php; ключи API берутся из переменных окружения.
+- FEATURE: Настройка mxpackages.block_manager_install запрещает установку пакетов и правку провайдеров из админки.
+- FEATURE: Обработчики after_install в конфиге проекта — свой код после установки пакета.
+- FEATURE: Журнал в mxLogger, если он установлен, иначе в журнал ошибок MODX.

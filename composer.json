@@ -1,0 +1,31 @@
+{
+  "name": "shevartv/mxpackages",
+  "description": "Реестр transport-пакетов для MODX Revolution 2: lock-файл, зеркало архивов, установка из CLI",
+  "type": "project",
+  "license": "GPL-2.0-or-later",
+  "require": {
+    "php": ">=7.4"
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^9.6"
+  },
+  "autoload": {
+    "psr-4": {
+      "MxPackages\\": "core/components/mxpackages/src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "MxPackages\\Tests\\": "tests/"
+    }
+  },
+  "scripts": {
+    "test": "phpunit"
+  },
+  "config": {
+    "platform": {
+      "php": "7.4.33"
+    },
+    "sort-packages": true
+  }
+}
