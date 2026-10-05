@@ -29,6 +29,7 @@ $plugin->fromArray([
 /** @var modPluginEvent $event */
 $event = $this->modx->newObject('modPluginEvent');
 $event->fromArray(['event' => 'OnMODXInit', 'priority' => 0, 'propertyset' => 0], '', true, true);
-$plugin->addMany([$event], 'PluginEvents');
+$events = [$event];
+$plugin->addMany($events, 'PluginEvents');
 
 return [$plugin];
