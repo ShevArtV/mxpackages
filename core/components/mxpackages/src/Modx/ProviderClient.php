@@ -56,6 +56,19 @@ class ProviderClient
     }
 
     /**
+     * id провайдера для origin реестра; 0 — file или провайдер не заведён.
+     */
+    public function idOf(string $origin): int
+    {
+        if ($origin === '' || $origin === self::ORIGIN_FILE) {
+            return 0;
+        }
+        $provider = $this->resolve($origin);
+
+        return $provider ? (int) $provider->get('id') : 0;
+    }
+
+    /**
      * @return object|null modTransportProvider
      */
     public function resolve(string $origin)

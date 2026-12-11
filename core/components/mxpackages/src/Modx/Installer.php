@@ -129,9 +129,13 @@ class Installer
      *
      * @param string $signature   Signature без `.transport.zip`.
      * @param string $archivePath Путь к архиву-источнику.
+     * @param int    $providerId  Провайдер пакета (0 — нет). scanlocal регистрирует
+     *                            архив с provider=0, а шифрованные пакеты modstore
+     *                            берут ключ расшифровки у провайдера записи — без него
+     *                            установка падает «Vehicle … failed to install».
      * @return array{success: bool, message: string}
      */
-    public function installArchive(string $signature, string $archivePath): array
+    public function installArchive(string $signature, string $archivePath, int $providerId = 0): array
     {
         if (!is_readable($archivePath)) {
             return ['success' => false, 'message' => "архив недоступен: {$archivePath}"];
@@ -159,6 +163,12 @@ class Installer
             if (!$this->modx->getObject('transport.modTransportPackage', ['signature' => $signature])) {
                 return ['success' => false, 'message' => "scanlocal не зарегистрировал {$signature}"];
             }
+        }
+
+        $package = $this->modx->getObject('transport.modTransportPackage', ['signature' => $signature]);
+        if ($providerId > 0 && (int) $package->get('provider') !== $providerId) {
+            $package->set('provider', $providerId);
+            $package->save();
         }
 
         $res = $this->modx->runProcessor('workspace/packages/install', ['signature' => $signature]);

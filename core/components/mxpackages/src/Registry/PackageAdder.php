@@ -86,7 +86,7 @@ class PackageAdder
             ];
         }
 
-        $installed = $this->ws->installer()->installArchive($signature, $source);
+        $installed = $this->ws->installer()->installArchive($signature, $source, $this->ws->providers()->idOf((string) $origin));
         if (!$installed['success']) {
             return self::fail($installed['message']);
         }

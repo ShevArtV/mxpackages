@@ -132,4 +132,25 @@ final class LockInstallerTest extends TestCase
         self::assertStringContainsString('sha256 не совпал', $result['message']);
         self::assertSame([], $this->box->installer->installed);
     }
+
+    public function testProviderFromOriginIsPassedToInstaller(): void
+    {
+        $provider = new class {
+            public function get($field)
+            {
+                return ['id' => 3, 'name' => 'modstore.pro'][$field] ?? null;
+            }
+        };
+        $this->box->modx->objects['transport.modTransportProvider'] = [$provider];
+        $this->box->lock->write([
+            'ms_CDEK2' => ['origin' => 'modstore.pro'] + $this->box->archive('ms_cdek2-2.15.1-pl'),
+            'Ace' => $this->box->archive('ace-1.9.0-pl'),
+        ]);
+
+        (new LockInstaller($this->box->workspace()))->install();
+
+        // шифрованный пакет modstore берёт ключ у провайдера записи — scanlocal ставит 0
+        self::assertSame(3, $this->box->installer->providers['ms_cdek2-2.15.1-pl']);
+        self::assertSame(0, $this->box->installer->providers['ace-1.9.0-pl']);
+    }
 }
