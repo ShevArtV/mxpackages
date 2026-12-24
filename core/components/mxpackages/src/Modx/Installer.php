@@ -22,6 +22,9 @@ class Installer
     /** @var \modX */
     protected $modx;
 
+    /** @var PackageTable */
+    private $table;
+
     /** @var Logger */
     private $logger;
 
@@ -34,6 +37,7 @@ class Installer
     public function __construct(\modX $modx, Logger $logger, array $afterInstall = [])
     {
         $this->modx = $modx;
+        $this->table = new PackageTable($modx);
         $this->logger = $logger;
         $this->afterInstall = $afterInstall;
     }
@@ -46,7 +50,7 @@ class Installer
      * только `uninstall`, и ему нужен ещё не удалённый архив, поэтому сначала
      * uninstall, потом version/remove.
      *
-     * Снимается самая старшая установленная версия — так же поступает админка:
+     * Снимается версия, которая стоит сейчас:
      * uninstall исторических версий снёс бы элементы, которыми владеет актуальная.
      * Записи и архивы убираются у всех версий.
      *
@@ -57,18 +61,13 @@ class Installer
     {
         $output = [];
         foreach ($packages as $packageName) {
-            $newest = null;
-            foreach ($this->installedRows($packageName) as $package) {
-                if ($newest === null || version_compare($package->getComparableVersion(), $newest->getComparableVersion(), '>')) {
-                    $newest = $package;
-                }
-            }
-            if ($newest === null) {
+            $current = $this->table->current($packageName);
+            if ($current === null) {
                 $output[$packageName] = 'не установлен';
                 continue;
             }
 
-            $signature = (string) $newest->get('signature');
+            $signature = (string) $current->get('signature');
             $res = $this->modx->runProcessor('workspace/packages/uninstall', ['signature' => $signature]);
             if ($res->isError()) {
                 $output[$packageName] = "не удалось снять {$signature}: " . $res->getMessage();
@@ -77,7 +76,7 @@ class Installer
             }
 
             $removed = 0;
-            foreach ($this->rows($packageName, false) as $package) {
+            foreach ($this->table->rows($packageName, false) as $package) {
                 $res = $this->modx->runProcessor('workspace/packages/version/remove', [
                     'signature' => $package->get('signature'),
                 ]);
@@ -94,32 +93,23 @@ class Installer
     }
 
     /**
-     * Версия пакета, установленная сейчас (максимальная среди установленных строк).
-     *
-     * Имя сравнивается регистронезависимо: на одном сайте живут `SendIt` и
-     * `sendit` — разные строки одного пакета.
+     * Версия пакета, которая стоит сейчас.
      *
      * @return string|null Сравнимая версия («2.8.5-pl») либо null, если не стоит.
      */
     public function installedVersion(string $packageName): ?string
     {
-        $latest = null;
-        foreach ($this->installedRows($packageName) as $package) {
-            $version = $package->getComparableVersion();
-            if ($latest === null || version_compare($version, $latest, '>')) {
-                $latest = $version;
-            }
-        }
+        $current = $this->table->current($packageName);
 
-        return $latest;
+        return $current === null ? null : $current->getComparableVersion();
     }
 
-    /**
-     * @return array<int, object> modTransportPackage, все установленные версии
-     */
-    public function installedRows(string $packageName): array
+    /** Сумма архива, из которого пакет поставлен; null — неизвестна. */
+    public function installedSha256(string $packageName): ?string
     {
-        return $this->rows($packageName, true);
+        $current = $this->table->current($packageName);
+
+        return $current === null ? null : PackageTable::sumOf($current);
     }
 
     /**
@@ -179,6 +169,7 @@ class Installer
             return $this->failed($signature, ($res->getMessage() ?: 'установка не удалась') . $warnings);
         }
 
+        $this->table->record($signature, (string) hash_file('sha256', $this->packagesPath() . Signature::archive($signature)));
         $this->logger->info("Установлен {$signature}");
 
         return ['success' => true, 'message' => "{$signature} установлен{$warnings}" . $this->runAfterInstall($signature)];
@@ -320,27 +311,5 @@ class Installer
     public function packagesPath(): string
     {
         return $this->modx->getOption('core_path') . 'packages/';
-    }
-
-    /**
-     * @return array<int, object> modTransportPackage
-     */
-    private function rows(string $packageName, bool $installedOnly): array
-    {
-        $q = $this->modx->newQuery('transport.modTransportPackage');
-        $where = [
-            ['UCASE(' . $this->modx->escape('package_name') . ') = UCASE(' . $this->modx->quote($packageName) . ')'],
-        ];
-        if ($installedOnly) {
-            $where['installed:IS NOT'] = null;
-        }
-        $q->where($where);
-
-        $rows = [];
-        foreach ($this->modx->getIterator('transport.modTransportPackage', $q) as $package) {
-            $rows[] = $package;
-        }
-
-        return $rows;
     }
 }

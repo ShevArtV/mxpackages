@@ -4,29 +4,37 @@ declare(strict_types=1);
 
 namespace MxPackages\Mirror;
 
+use MxPackages\Support\Files;
+use MxPackages\Support\TempDir;
+
+if (!interface_exists(PackageMirrorInterface::class)) {
+    exit; // файл открыт напрямую, мимо автозагрузки
+}
+
 /**
  * Зеркало в локальном каталоге.
  *
  * Это либо само зеркало (каталог на сервере, который раздаёт архивы остальным
- * по HTTP), либо кэш поверх удалённого зеркала (см. S3PackageMirror) — код в
- * обоих случаях один и тот же.
+ * по HTTP), либо кэш поверх удалённого зеркала — код в обоих случаях один.
  */
 final class LocalPackageMirror implements PackageMirrorInterface
 {
     /** @var string Путь с завершающим слэшем. */
     private $path;
 
-    public function __construct(string $path)
+    /** @var bool Каталог внутри сайта: наружу его раздавать нельзя. */
+    private $private;
+
+    /** @var array<int, TempDir> Скачанное мимо недоступного кэша; живёт, пока жив объект. */
+    private $temporary = [];
+
+    public function __construct(string $path, bool $private = false)
     {
         $this->path = rtrim($path, '/') . '/';
+        $this->private = $private;
     }
 
     public function describe(): string
-    {
-        return $this->path;
-    }
-
-    public function path(): string
     {
         return $this->path;
     }
@@ -45,41 +53,60 @@ final class LocalPackageMirror implements PackageMirrorInterface
     {
         $path = $this->path . $archive;
 
-        return is_readable($path) ? $path : null;
+        return is_file($path) && is_readable($path) ? $path : null;
     }
 
     public function put(string $source, string $archive, string $sha256, bool $force = false): array
     {
         if (!$this->ensureWritable()) {
-            return ['success' => false, 'message' => "не удалось создать каталог зеркала {$this->path}", 'changed' => false];
+            return self::result(false, "каталог зеркала {$this->path} недоступен на запись");
         }
 
         $target = $this->path . $archive;
-        if (realpath($source) === realpath($target)) {
-            return ['success' => true, 'message' => 'архив уже на месте', 'changed' => false];
+        $present = $this->compare($target, $archive, $sha256, $force);
+        if ($present !== null) {
+            return $present;
         }
 
-        // Тот же файл под тем же именем — не операция. Иной файл — расхождение с
-        // реестром, которое молча перезаписывать нельзя (см. интерфейс).
-        if (is_file($target)) {
-            $existing = hash_file('sha256', $target);
-            if ($existing === $sha256) {
-                return ['success' => true, 'message' => 'архив уже в зеркале, сумма совпала', 'changed' => false];
-            }
-            if (!$force) {
-                return [
-                    'success' => false,
-                    'message' => "в зеркале уже лежит {$archive} с другой суммой ({$existing}); перезапись — только с --force",
-                    'changed' => false,
-                ];
-            }
+        $copy = Files::copyBeside($source, $target);
+        if ($copy === null) {
+            return self::result(false, "не удалось скопировать архив в {$this->path}");
+        }
+        if (hash_file('sha256', $copy) !== $sha256) {
+            @unlink($copy);
+
+            return self::result(false, 'сумма архива изменилась при копировании — в зеркало не кладу');
+        }
+        if ($force ? @rename($copy, $target) : Files::placeNew($copy, $target)) {
+            return self::result(true, 'архив положен в зеркало', true);
+        }
+        @unlink($copy);
+
+        // Пока копировали, архив положил кто-то другой: тот же — хорошо, иной — отказ.
+        return $this->compare($target, $archive, $sha256, false)
+            ?? self::result(false, "не удалось записать {$target}");
+    }
+
+    /**
+     * Что делать с уже лежащим файлом; null — класть новый.
+     *
+     * @return array{success: bool, message: string, changed: bool}|null
+     */
+    private function compare(string $target, string $archive, string $sha256, bool $force): ?array
+    {
+        clearstatcache();
+        if (!is_file($target)) {
+            return null;
+        }
+        $existing = (string) hash_file('sha256', $target);
+        if ($existing === $sha256) {
+            return self::result(true, 'архив уже в зеркале, сумма совпала');
         }
 
-        if (!@copy($source, $target)) {
-            return ['success' => false, 'message' => "не удалось скопировать архив в {$this->path}", 'changed' => false];
-        }
-
-        return ['success' => true, 'message' => 'архив положен в зеркало', 'changed' => true];
+        return $force ? null : self::result(
+            false,
+            "в зеркале уже лежит {$archive} с другой суммой ({$existing}); перезапись — только с --force"
+        );
     }
 
     /**
@@ -92,24 +119,14 @@ final class LocalPackageMirror implements PackageMirrorInterface
             return $this->put($source, $archive, $sha256);
         }
 
-        $existing = $this->localPath($archive);
-        if ($existing !== null) {
-            return hash_file('sha256', $existing) === $sha256
-                ? ['success' => true, 'message' => 'архив на месте', 'changed' => false]
-                : ['success' => false, 'message' => 'в зеркале архив с другой суммой', 'changed' => false];
-        }
-
-        return ['success' => true, 'message' => 'план: положить в зеркало', 'changed' => true];
+        return $this->compare($this->path . $archive, $archive, $sha256, false)
+            ?? self::result(true, 'план: положить в зеркало', true);
     }
 
-    public function drop(string $archive): string
+    /** Удалить архив: только для явной чистки каталога (`mirror-prune`). */
+    public function drop(string $archive): bool
     {
-        $path = $this->path . $archive;
-        if ($archive === '' || !is_file($path)) {
-            return 'архива в зеркале не было';
-        }
-
-        return @unlink($path) ? 'архив удалён из зеркала' : 'не удалось удалить архив из зеркала';
+        return is_file($this->path . $archive) && @unlink($this->path . $archive);
     }
 
     public function listArchives(): array
@@ -123,15 +140,58 @@ final class LocalPackageMirror implements PackageMirrorInterface
     }
 
     /**
-     * Каталог существует и доступен на запись. Используется и как кэш поверх
-     * удалённого зеркала — там от результата зависит, куда качать архив.
+     * Принять скачиваемый архив в кэш.
+     *
+     * Качается во временный файл, на место ставится готовым. Кэш недоступен на
+     * запись — архив остаётся в закрытом временном каталоге: установка важнее
+     * переиспользования.
+     *
+     * @param callable(string): bool $download Скачать по указанному пути.
      */
-    public function ensureWritable(): bool
+    public function receive(string $archive, callable $download): ?string
+    {
+        $cached = $this->ensureWritable();
+        $temporary = new TempDir();
+        $path = $cached ? $this->path . '.mxp-' . bin2hex(random_bytes(8)) . '.tmp' : $temporary->path($archive);
+        if (!$download($path)) {
+            @unlink($path);
+
+            return null;
+        }
+        if (!$cached) {
+            $this->temporary[] = $temporary;
+
+            return $path;
+        }
+        if (!@rename($path, $this->path . $archive)) {
+            @unlink($path);
+
+            return null;
+        }
+
+        return $this->path . $archive;
+    }
+
+    private function ensureWritable(): bool
     {
         if (!is_dir($this->path) && !@mkdir($this->path, 0755, true) && !is_dir($this->path)) {
             return false;
         }
+        if (!is_writable($this->path)) {
+            return false;
+        }
+        if ($this->private && !is_file($this->path . '.htaccess')) {
+            @file_put_contents($this->path . '.htaccess', Files::DENY_HTACCESS);
+        }
 
-        return is_writable($this->path);
+        return true;
+    }
+
+    /**
+     * @return array{success: bool, message: string, changed: bool}
+     */
+    private static function result(bool $success, string $message, bool $changed = false): array
+    {
+        return ['success' => $success, 'message' => $message, 'changed' => $changed];
     }
 }

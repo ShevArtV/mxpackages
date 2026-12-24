@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace MxPackages\Registry;
 
+use MxPackages\Modx\PackageTable;
+
 /**
  * Что стоит на сайте по таблице `transport_packages`.
  */
@@ -18,39 +20,42 @@ class InstalledState
     }
 
     /**
-     * Актуальная версия = максимальная среди установленных строк пакета: строки
-     * исторических версий в таблице остаются. Имя сравнивается без учёта
-     * регистра. `first_installed` — дата первой установки, по ней порядок в lock.
+     * Строки прежних версий в таблице остаются; какая из них стоит — решает
+     * PackageTable. Имя сравнивается без учёта регистра. `first_installed` — дата
+     * первой установки, по ней порядок в lock. `sha256` — сумма архива, из
+     * которого пакет поставлен; null — неизвестна.
      *
-     * @return array<string, array{name: string, signature: string, version: string, provider: int, first_installed: string, requires: array<int, string>}>
+     * @return array<string, array{name: string, signature: string, version: string, provider: int, sha256: string|null, first_installed: string, requires: array<int, string>}>
      */
     public function packages(): array
     {
         $q = $this->modx->newQuery('transport.modTransportPackage');
         $q->where(['installed:IS NOT' => null]);
 
-        $state = [];
+        $current = [];
+        $first = [];
         foreach ($this->modx->getIterator('transport.modTransportPackage', $q) as $package) {
             $key = strtolower((string) $package->get('package_name'));
-            $version = $package->getComparableVersion();
             $installed = (string) $package->get('installed');
+            if (!isset($first[$key]) || $installed < $first[$key]) {
+                $first[$key] = $installed;
+            }
+            if (!isset($current[$key]) || PackageTable::isLater($package, $current[$key])) {
+                $current[$key] = $package;
+            }
+        }
 
-            if (!isset($state[$key])) {
-                $state[$key] = ['first_installed' => $installed, 'version' => ''];
-            }
-            if ($installed !== '' && $installed < $state[$key]['first_installed']) {
-                $state[$key]['first_installed'] = $installed;
-            }
-            if ($state[$key]['version'] === '' || version_compare($version, $state[$key]['version'], '>')) {
-                $state[$key] = [
-                    'name' => (string) $package->get('package_name'),
-                    'signature' => (string) $package->get('signature'),
-                    'version' => $version,
-                    'provider' => (int) $package->get('provider'),
-                    'first_installed' => $state[$key]['first_installed'],
-                    'requires' => self::requiresOf($package),
-                ];
-            }
+        $state = [];
+        foreach ($current as $key => $package) {
+            $state[$key] = [
+                'name' => (string) $package->get('package_name'),
+                'signature' => (string) $package->get('signature'),
+                'version' => $package->getComparableVersion(),
+                'provider' => (int) $package->get('provider'),
+                'sha256' => PackageTable::sumOf($package),
+                'first_installed' => $first[$key],
+                'requires' => self::requiresOf($package),
+            ];
         }
 
         uasort($state, static function (array $a, array $b): int {

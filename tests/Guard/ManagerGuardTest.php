@@ -26,9 +26,44 @@ final class ManagerGuardTest extends TestCase
         self::assertNull(ManagerGuard::denied('/connectors/index.php', 'workspace/providers/getlist'));
     }
 
-    public function testOtherScriptsPass(): void
+    /** @dataProvider spellings */
+    public function testAnySpellingOfChangingActionIsDenied(string $action): void
     {
-        self::assertNull(ManagerGuard::denied('/index.php', 'workspace/packages/install'));
-        self::assertNull(ManagerGuard::denied('/assets/components/x/connector.php', 'workspace/packages/install'));
+        self::assertNotNull(ManagerGuard::denied('/connectors/index.php', $action));
+    }
+
+    public function spellings(): array
+    {
+        return [
+            ['workspace//packages/install'],
+            ['workspace/./packages/install'],
+            ['workspace\\packages\\install'],
+            ['workspace/..packages/install'],
+            ['workspace/packages/version/../install'],
+            ['workspace/packages/dependency/install'],
+            ['workspace/providers/whatever'],
+            ['workspace/remove'],
+        ];
+    }
+
+    public function testRenamedConnectorsDirectoryIsCovered(): void
+    {
+        self::assertNotNull(ManagerGuard::denied('/srv/site/c-91af/index.php', 'workspace/packages/install'));
+    }
+
+    public function testOwnSettingCannotBeChanged(): void
+    {
+        $script = '/connectors/index.php';
+        self::assertNotNull(ManagerGuard::denied($script, 'system/settings/update', ['key' => 'mxpackages.block_manager_install']));
+        self::assertNotNull(ManagerGuard::denied($script, 'system/settings/updatefromgrid', ['data' => '{"key":"mx\\u0070ackages.block_manager_install"}']));
+        self::assertNotNull(ManagerGuard::denied($script, 'context/setting/create', ['fk' => 'web', 'key' => 'MxPackages.block_manager_install']));
+        self::assertNull(ManagerGuard::denied($script, 'system/settings/getlist', ['key' => 'mxpackages.']));
+        self::assertNull(ManagerGuard::denied($script, 'system/settings/update', ['key' => 'site_name']));
+    }
+
+    public function testOtherActionsPass(): void
+    {
+        self::assertNull(ManagerGuard::denied('/connectors/index.php', 'resource/update'));
+        self::assertNull(ManagerGuard::denied('/index.php', ''));
     }
 }

@@ -1,17 +1,27 @@
 <?php
 
 /**
- * mxPackages: запрет установки пакетов из админки (событие OnMODXInit).
+ * mxPackages: защита от установки пакетов из админки (событие OnMODXInit).
  *
- * @var modX  $modx
- * @var array $scriptProperties
+ * @var modX $modx
  */
 
-if ($modx->event->name !== 'OnMODXInit') {
+if (!isset($modx) || PHP_SAPI === 'cli' || $modx->event->name !== 'OnMODXInit'
+    || !$modx->getOption('mxpackages.block_manager_install', null, false)
+) {
     return;
 }
 
-$corePath = $modx->getOption('mxpackages.core_path', null, MODX_CORE_PATH . 'components/mxpackages/');
-require_once $corePath . 'autoload.php';
+$autoload = $modx->getOption('mxpackages.core_path', null, MODX_CORE_PATH . 'components/mxpackages/') . 'autoload.php';
+if (!is_file($autoload)) {
+    $modx->log(modX::LOG_LEVEL_ERROR, '[mxpackages] нет файлов пакета: ' . $autoload . ' — установка из админки не ограничена');
 
-(new \MxPackages\Guard\ManagerGuard($modx))->guard(isset($scriptProperties['contextKey']) ? (string) $scriptProperties['contextKey'] : null);
+    return;
+}
+
+try {
+    require_once $autoload;
+    (new \MxPackages\Guard\ManagerGuard($modx))->guard();
+} catch (\Throwable $e) {
+    $modx->log(modX::LOG_LEVEL_ERROR, '[mxpackages] защита от установки из админки не сработала: ' . $e->getMessage());
+}

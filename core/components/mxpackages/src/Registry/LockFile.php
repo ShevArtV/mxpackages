@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace MxPackages\Registry;
 
+use MxPackages\Support\Files;
+use MxPackages\Support\Signature;
+
 /**
  * Файл реестра `packages.lock.php`: что и какой версии должно стоять на сайте.
  *
@@ -28,16 +31,44 @@ class LockFile
     }
 
     /**
+     * Реестр. Нет файла или он испорчен — ошибка: пустой список вместо неё
+     * означал бы «на сайте ничего не должно стоять».
+     *
      * @return array<string, array<string, mixed>>
+     * @throws \RuntimeException
      */
     public function read(): array
     {
-        if (!is_readable($this->path)) {
-            return [];
+        clearstatcache();
+        if (!is_file($this->path) || !is_readable($this->path)) {
+            throw new \RuntimeException("нет реестра {$this->path}: проверьте lock в конфиге; первый реестр создаёт lock --apply или add --apply");
         }
         $data = include $this->path;
+        if (!is_array($data)) {
+            throw new \RuntimeException("реестр {$this->path} повреждён: файл не возвращает массив — восстановите его из git");
+        }
+        foreach ($data as $name => $entry) {
+            $signature = is_array($entry) ? (string) ($entry['signature'] ?? '') : '';
+            if (!Signature::isValid($signature) || ($entry['archive'] ?? '') !== Signature::archive($signature)
+                || !is_string($entry['version'] ?? null) || $entry['version'] === '') {
+                throw new \RuntimeException("реестр {$this->path} повреждён: у записи " . Signature::printable((string) $name)
+                    . ' неверны signature, archive или version — восстановите файл из git');
+            }
+        }
 
-        return is_array($data) ? $data : [];
+        return $data;
+    }
+
+    /**
+     * То же для команд, которые реестр создают: файла ещё нет — пусто.
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    public function readOrEmpty(): array
+    {
+        clearstatcache();
+
+        return file_exists($this->path) || is_link($this->path) ? $this->read() : [];
     }
 
     /**
@@ -91,9 +122,7 @@ class LockFile
         $lines[] = '];';
         $lines[] = '';
 
-        if (file_put_contents($this->path, implode("\n", $lines)) === false) {
-            throw new \RuntimeException('Не удалось записать ' . $this->path);
-        }
+        Files::replace($this->path, implode("\n", $lines));
         if (function_exists('opcache_invalidate')) {
             @opcache_invalidate($this->path, true);
         }

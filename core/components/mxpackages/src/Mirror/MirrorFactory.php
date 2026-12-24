@@ -32,7 +32,7 @@ final class MirrorFactory
         ?Downloader $downloader = null
     ): PackageMirrorInterface {
         $value = trim($value);
-        $cache = new LocalPackageMirror(rtrim($cachePath, '/') . '/');
+        $cache = new LocalPackageMirror($cachePath, true);
 
         if ($value === '') {
             return $cache;

@@ -153,4 +153,24 @@ final class LockInstallerTest extends TestCase
         self::assertSame(3, $this->box->installer->providers['ms_cdek2-2.15.1-pl']);
         self::assertSame(0, $this->box->installer->providers['ace-1.9.0-pl']);
     }
+
+    public function testAnotherBuildOfSameVersionIsInstalledAgain(): void
+    {
+        $this->box->lock->write(['Ace' => $this->box->archive('ace-1.9.0-pl')]);
+        $this->box->installer->versions['ace'] = '1.9.0-pl';
+        $this->box->installer->installedSums['ace'] = str_repeat('0', 64);
+
+        $rows = (new LockInstaller($this->box->workspace()))->install();
+
+        self::assertSame('rebuild', $rows[0]['action']);
+        self::assertSame(['ace-1.9.0-pl'], $this->box->installer->installed);
+    }
+
+    public function testUnknownBuildIsLeftAlone(): void
+    {
+        $this->box->lock->write(['Ace' => $this->box->archive('ace-1.9.0-pl')]);
+        $this->box->installer->versions['ace'] = '1.9.0-pl';
+
+        self::assertSame('skip', (new LockInstaller($this->box->workspace()))->install()[0]['action']);
+    }
 }

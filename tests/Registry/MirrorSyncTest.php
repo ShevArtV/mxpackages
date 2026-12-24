@@ -59,12 +59,12 @@ final class MirrorSyncTest extends TestCase
 
     public function testEntryWithoutChecksumIsAnError(): void
     {
-        $this->box->lock->write(['Ace' => ['version' => '1.9.0-pl', 'archive' => '', 'sha256' => '']]);
+        $this->box->lock->write(['Ace' => ['sha256' => ''] + $this->box->archive('ace-1.9.0-pl')]);
 
         $rows = (new MirrorSync($this->box->workspace()))->publish(true);
 
         self::assertSame('error', $rows[0]['action']);
-        self::assertStringContainsString('нет имени архива', $rows[0]['message']);
+        self::assertStringContainsString('нет sha256', $rows[0]['message']);
     }
 
     public function testWarmSkipsArchivesAlreadyInCache(): void

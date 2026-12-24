@@ -81,11 +81,6 @@ class Workspace
         return $this->mirror->put($source, $archive, (string) hash_file('sha256', $source), $force);
     }
 
-    public function dropFromMirror(string $archive): string
-    {
-        return $archive === '' ? '' : $this->mirror->drop($archive);
-    }
-
     /**
      * Архив записи реестра в локальном файле, сверенный по sha256.
      *
@@ -111,6 +106,9 @@ class Workspace
      */
     public static function verifyChecksum(string $path, string $expected): ?string
     {
+        if ($expected === '') {
+            return 'в реестре нет sha256 архива — ставить нельзя, зафиксируйте пакет заново командой update';
+        }
         $actual = hash_file('sha256', $path);
 
         return $actual === $expected ? null : "sha256 не совпал: в реестре {$expected}, у архива {$actual}";

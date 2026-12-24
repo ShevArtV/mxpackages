@@ -184,20 +184,85 @@ final class S3PackageMirrorTest extends TestCase
         self::assertSame(['a.transport.zip'], array_keys($mirror->listArchives()));
     }
 
-    /**
-     * Зеркало общее: архив, снятый с учёта здесь, может быть нужен чужому
-     * реестру, и прав на удаление у сервера нет. Из бакета объект не исчезает.
-     */
-    public function testDropRemovesOnlyLocalCopy(): void
+    /** @return mixed */
+    private function withEnv(string $name, callable $body)
+    {
+        putenv($name . '=1');
+        try {
+            return $body();
+        } finally {
+            putenv($name);
+        }
+    }
+
+    /** Узнать, есть ли объект, не удалось — это не «объекта нет». */
+    public function testAccessErrorStopsUpload(): void
     {
         $mirror = $this->mirror();
         $mirror->put($this->sourceFile('a.transport.zip', 'one'), 'a.transport.zip', hash('sha256', 'one'));
+        $other = $this->sourceFile('b.transport.zip', 'two');
 
-        $message = $mirror->drop('a.transport.zip');
+        foreach (['put', 'publish'] as $method) {
+            $result = $this->withEnv('MXP_FAKE_S3_FAIL', static function () use ($mirror, $method, $other): array {
+                return $mirror->$method($other, 'a.transport.zip', hash('sha256', 'two'));
+            });
+            self::assertFalse($result['success']);
+            self::assertStringContainsString('не удалось проверить', $result['message']);
+        }
+        self::assertSame('one', file_get_contents($this->root . '/bucket/a.transport.zip'));
+    }
 
-        self::assertFileDoesNotExist($this->root . '/cache/a.transport.zip');
-        self::assertFileExists($this->root . '/bucket/a.transport.zip');
-        self::assertStringContainsString('сирот', $message);
+    public function testObjectPlacedMeanwhileIsNotOverwritten(): void
+    {
+        $source = $this->sourceFile('a.transport.zip', 'one');
+        $result = $this->withEnv('MXP_FAKE_S3_RACE', function () use ($source): array {
+            return $this->mirror()->put($source, 'a.transport.zip', hash('sha256', 'one'));
+        });
+
+        self::assertFalse($result['success']);
+        self::assertSame('чужой', file_get_contents($this->root . '/bucket/a.transport.zip'));
+    }
+
+    public function testOldCliWithoutConditionalUploadStillWorks(): void
+    {
+        $source = $this->sourceFile('a.transport.zip', 'one');
+        $result = $this->withEnv('MXP_FAKE_S3_OLD_CLI', function () use ($source): array {
+            return $this->mirror()->put($source, 'a.transport.zip', hash('sha256', 'one'));
+        });
+
+        self::assertTrue($result['success'], $result['message']);
+        self::assertSame(hash('sha256', 'one'), file_get_contents($this->root . '/bucket/a.transport.zip.sha'));
+    }
+
+    public function testWrongLabelIsNotTrusted(): void
+    {
+        $sha = hash('sha256', 'payload');
+        file_put_contents($this->root . '/bucket/a.transport.zip', 'other');
+        file_put_contents($this->root . '/bucket/a.transport.zip.sha', $sha);
+        $source = $this->sourceFile('a.transport.zip', 'payload');
+
+        self::assertFalse($this->mirror()->publish($source, 'a.transport.zip', $sha)['success']);
+        self::assertFalse($this->mirror()->put($source, 'a.transport.zip', $sha)['success']);
+    }
+
+    public function testUnwritableCacheUsesPrivateTemporaryDirectory(): void
+    {
+        file_put_contents($this->root . '/bucket/a-1.0.0-pl.transport.zip', 'payload');
+        file_put_contents($this->root . '/not-a-dir', '');
+        $mirror = new S3PackageMirror(
+            'sleepandglow-packages',
+            '',
+            new LocalPackageMirror($this->root . '/not-a-dir'),
+            new AwsCli(dirname(__DIR__) . '/Support/fake-aws.sh')
+        );
+
+        $path = (string) $mirror->fetch('a-1.0.0-pl.transport.zip', hash('sha256', 'payload'));
+
+        self::assertFileExists($path);
+        self::assertNotSame(sys_get_temp_dir(), dirname($path));
+        self::assertSame(0700, fileperms(dirname($path)) & 0777);
+        unset($mirror);
+        self::assertFileDoesNotExist($path);
     }
 
     /**

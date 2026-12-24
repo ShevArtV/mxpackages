@@ -57,23 +57,26 @@ final class PackageRemoverTest extends TestCase
         self::assertStringContainsString('MODX_API_MODE', (string) file_get_contents($file));
     }
 
-    public function testRemoveWritesMigrationDropsEntryAndMirror(): void
+    public function testWithoutApplyOnlyPlanIsShown(): void
     {
         $result = $this->remover()->remove('ace');
+
+        self::assertTrue($result['success'], $result['message']);
+        self::assertSame([], $this->written);
+        self::assertCount(2, $this->box->lock->read());
+        self::assertSame([], $this->box->installer->uninstalled);
+    }
+
+    public function testApplyWritesMigrationDropsEntryAndUninstallsButKeepsMirror(): void
+    {
+        $result = $this->remover()->remove('ace', true);
 
         self::assertTrue($result['success'], $result['message']);
         self::assertSame('20261005_uninstall_ace.php', $result['migration']);
         self::assertArrayHasKey('uninstall_ace', $this->written);
         self::assertSame(['pdoTools'], array_keys($this->box->lock->read()));
-        self::assertSame(['ace-1.9.0-pl.transport.zip'], $this->box->mirror->dropped);
-        self::assertSame([], $this->box->installer->uninstalled);
-    }
-
-    public function testApplyAlsoUninstalls(): void
-    {
-        $this->remover()->remove('Ace', true);
-
         self::assertSame(['Ace'], $this->box->installer->uninstalled);
+        self::assertTrue($this->box->mirror->has('ace-1.9.0-pl.transport.zip'));
     }
 
     public function testWithoutMigrationsNothingChanges(): void

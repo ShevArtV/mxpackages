@@ -61,7 +61,7 @@ class PackageAdder
             if ($sha256 !== null && !preg_match('/^[0-9a-f]{64}\z/i', $sha256)) {
                 return self::fail('--sha256 — это 64 шестнадцатеричных знака');
             }
-            $lock = $this->ws->lock()->read();
+            $lock = $this->ws->lock()->readOrEmpty();
             $previousKey = LockFile::keyOf($lock, $name);
             $previous = $previousKey !== null ? $lock[$previousKey] : [];
             $origin = $origin ?: ($previous['origin'] ?? null);

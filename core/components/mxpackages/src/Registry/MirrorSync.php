@@ -28,50 +28,50 @@ class MirrorSync
      */
     public function publish(bool $dryRun = false): array
     {
-        $mirror = $this->ws->mirror();
         $rows = [];
-
         foreach ($this->ws->lock()->read() as $name => $entry) {
-            $archive = (string) ($entry['archive'] ?? '');
-            $sha256 = (string) ($entry['sha256'] ?? '');
-            $row = ['package' => (string) $name, 'archive' => $archive, 'action' => 'error', 'message' => ''];
-
-            if ($archive === '' || $sha256 === '') {
-                $row['message'] = 'в реестре нет имени архива или суммы';
-                $rows[] = $row;
-                continue;
+            $row = ['package' => (string) $name, 'archive' => (string) $entry['archive']];
+            try {
+                $rows[] = $row + $this->publishOne((string) $entry['archive'], (string) ($entry['sha256'] ?? ''), $dryRun);
+            } catch (\RuntimeException $e) {
+                $rows[] = $row + ['action' => 'error', 'message' => $e->getMessage()];
             }
-
-            $source = $this->localSource($archive, $sha256);
-            if ($source === null && !$dryRun) {
-                // Локально архива нет: если он всё же есть в зеркале, fetch отдаст
-                // файл, и дальше publish решит, чего объекту не хватает.
-                $fetched = $mirror->fetch($archive, $sha256);
-                if ($fetched !== null && Workspace::verifyChecksum($fetched, $sha256) === null) {
-                    $source = $fetched;
-                }
-            }
-
-            if ($source === null && !$mirror->has($archive)) {
-                $row['message'] = 'архива нет ни локально, ни в зеркале: возьмите его у того, кто вводил пакет,'
-                    . ' и повторите через update --source=file --file=<путь>';
-                $rows[] = $row;
-                continue;
-            }
-
-            if ($source === null && !$dryRun) {
-                $row['message'] = 'объект в зеркале есть, но его содержимое не совпало с реестром — разбирайтесь руками';
-                $rows[] = $row;
-                continue;
-            }
-
-            $result = $mirror->publish((string) $source, $archive, $sha256, $dryRun);
-            $row['action'] = $result['success'] ? ($result['changed'] ? ($dryRun ? 'план' : 'залит') : 'ok') : 'error';
-            $row['message'] = $result['message'];
-            $rows[] = $row;
         }
 
         return $rows;
+    }
+
+    /**
+     * @return array{action: string, message: string}
+     */
+    private function publishOne(string $archive, string $sha256, bool $dryRun): array
+    {
+        if ($sha256 === '') {
+            return ['action' => 'error', 'message' => 'в реестре нет sha256 архива'];
+        }
+
+        $mirror = $this->ws->mirror();
+        $source = $this->localSource($archive, $sha256);
+        if ($source === null && !$dryRun) {
+            // Локально архива нет: если он всё же есть в зеркале, fetch отдаст
+            // файл, и дальше publish решит, чего объекту не хватает.
+            $fetched = $mirror->fetch($archive, $sha256);
+            if ($fetched !== null && Workspace::verifyChecksum($fetched, $sha256) === null) {
+                $source = $fetched;
+            }
+        }
+        if ($source === null && !$mirror->has($archive)) {
+            return ['action' => 'error', 'message' => 'архива нет ни локально, ни в зеркале: возьмите его у того, кто вводил'
+                . ' пакет, и повторите через update --source=file --file=<путь>'];
+        }
+        if ($source === null && !$dryRun) {
+            return ['action' => 'error', 'message' => 'архив в зеркале есть, но получить его с суммой из реестра не удалось — разбирайтесь руками'];
+        }
+
+        $result = $mirror->publish((string) $source, $archive, $sha256, $dryRun);
+        $done = $result['changed'] ? ($dryRun ? 'план' : 'залит') : 'ok';
+
+        return ['action' => $result['success'] ? $done : 'error', 'message' => $result['message']];
     }
 
     /**
@@ -91,8 +91,8 @@ class MirrorSync
             $sha256 = (string) ($entry['sha256'] ?? '');
             $row = ['package' => (string) $name, 'archive' => $archive, 'action' => 'ok', 'message' => 'архив на месте'];
 
-            if ($archive === '' || $sha256 === '') {
-                $rows[] = ['action' => 'error', 'message' => 'в реестре нет имени архива или суммы'] + $row;
+            if ($sha256 === '') {
+                $rows[] = ['action' => 'error', 'message' => 'в реестре нет sha256 архива'] + $row;
                 continue;
             }
 

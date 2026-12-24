@@ -6,6 +6,26 @@ namespace MxPackages\Support;
 
 final class Files
 {
+    /** Каталог внутри сайта наружу не раздаётся (Apache 2.4 и 2.2). */
+    public const DENY_HTACCESS = "<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n"
+        . "<IfModule !mod_authz_core.c>\n    Deny from all\n</IfModule>\n";
+
+    /**
+     * Поставить временный файл на место, только если место свободно.
+     */
+    public static function placeNew(string $temporary, string $target): bool
+    {
+        if (@link($temporary, $target)) {
+            @unlink($temporary);
+
+            return true;
+        }
+        clearstatcache();
+
+        // Файловая система без жёстких ссылок: остаётся обычная замена.
+        return !file_exists($target) && @rename($temporary, $target);
+    }
+
     /**
      * Удалить каталог со всем содержимым. Ссылки удаляются сами, их цели — нет.
      *
@@ -82,5 +102,23 @@ final class Files
         }
 
         return $temporary;
+    }
+
+    /**
+     * Заменить содержимое файла целиком: читатель увидит либо прежний файл, либо
+     * новый. Ссылка остаётся ссылкой, права прежнего файла сохраняются.
+     *
+     * @throws \RuntimeException
+     */
+    public static function replace(string $path, string $content): void
+    {
+        $target = is_link($path) ? (realpath($path) ?: $path) : $path;
+        $temporary = dirname($target) . '/.mxp-' . bin2hex(random_bytes(8)) . '.tmp';
+        $mode = is_file($target) ? fileperms($target) & 0777 : 0666 & ~umask();
+        if (@file_put_contents($temporary, $content) !== strlen($content)
+            || !@chmod($temporary, $mode) || !@rename($temporary, $target)) {
+            @unlink($temporary);
+            throw new \RuntimeException("не удалось записать {$path}: проверьте права на каталог");
+        }
     }
 }

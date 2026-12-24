@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace MxPackages\Registry;
 
+use MxPackages\Support\Signature;
+
 /**
  * Снять пакет с сайта (`remove`): миграция удаления + запись из реестра.
  *
@@ -40,7 +42,10 @@ class PackageRemover
     }
 
     /**
-     * @param bool $apply Снять пакет и на этом сайте, не дожидаясь прогона миграций.
+     * Архив в зеркале остаётся: он может быть нужен другим реестрам и откату.
+     *
+     * @param bool $apply Записать миграцию, убрать запись из реестра и снять пакет
+     *                    на этом сайте; без него — только план.
      * @return array{success: bool, message: string, migration: string|null}
      */
     public function remove(string $name, bool $apply = false): array
@@ -54,27 +59,35 @@ class PackageRemover
         if ($key === null) {
             return self::fail("пакета {$name} нет в реестре");
         }
-        $entry = $lock[$key];
+        Signature::assertName($key);
         $slug = 'uninstall_' . trim((string) preg_replace('/[^a-z0-9]+/', '_', strtolower($key)), '_');
 
+        if (!$apply) {
+            return [
+                'success' => true,
+                'message' => "будет записана миграция {$slug}, {$key} уйдёт из реестра и будет снят с сайта вместе со своими таблицами и элементами",
+                'migration' => null,
+            ];
+        }
+
         try {
-            $migration = ($this->writer)($slug, $this->migrationBody($key));
+            $migration = basename(($this->writer)($slug, $this->migrationBody($key)));
         } catch (\Throwable $e) {
             return self::fail('миграция не записана: ' . $e->getMessage());
         }
 
         unset($lock[$key]);
         $this->ws->lock()->write($lock);
-        $dropped = $this->ws->dropFromMirror((string) ($entry['archive'] ?? ''));
 
-        $message = 'миграция создана, запись из реестра убрана' . ($dropped !== '' ? ', ' . $dropped : '');
-        if ($apply) {
-            $message .= ', пакет снят: ' . implode('; ', $this->ws->installer()->uninstall([$key]));
-        } else {
-            $message .= '; примени миграцию, чтобы снять пакет на этом сайте';
-        }
+        $removed = implode('; ', $this->ws->installer()->uninstall([$key]));
+        $failed = strpos($removed, 'не удалось') === 0;
 
-        return ['success' => true, 'message' => $message, 'migration' => basename($migration)];
+        return [
+            'success' => !$failed,
+            'message' => 'миграция создана, запись из реестра убрана; на этом сайте: ' . $removed
+                . ($failed ? '. Устраните причину и примените миграцию' : ''),
+            'migration' => $migration,
+        ];
     }
 
     /**
@@ -90,6 +103,7 @@ class PackageRemover
     public function migrationBody(string $packageName): string
     {
         $name = var_export($packageName, true);
+        $title = str_replace('*/', '* /', Signature::printable($packageName));
         $config = var_export('/' . self::relativePath((string) $this->migrationsDir, $this->modxRoot) . 'config.core.php', true);
         $user = $this->userId;
 
@@ -97,7 +111,7 @@ class PackageRemover
 <?php
 
 /**
- * Удаление пакета {$packageName}.
+ * Удаление пакета {$title}.
  *
  * Сгенерировано `mxpackages remove`: удаление сносит таблицы и элементы пакета и
  * повторного применения не требует, поэтому оформлено миграцией.

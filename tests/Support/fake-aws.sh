@@ -9,6 +9,12 @@ set -u
 store="${MXP_FAKE_S3_STORE:?MXP_FAKE_S3_STORE не задан}"
 mkdir -p "$store"
 
+# MXP_FAKE_S3_FAIL — отказ доступа на любой вызов.
+if [ -n "${MXP_FAKE_S3_FAIL:-}" ]; then
+  echo "An error occurred (403) when calling the HeadObject operation: Forbidden" >&2
+  exit 254
+fi
+
 key_path() { echo "$store/$(echo "$1" | tr '/' '_')"; }
 
 case "$1 $2" in
@@ -19,7 +25,7 @@ case "$1 $2" in
       shift
     done
     file="$(key_path "$key")"
-    [ -f "$file" ] || exit 255
+    [ -f "$file" ] || { echo "An error occurred (404) when calling the HeadObject operation: Not Found" >&2; exit 254; }
     sha="$(cat "$file.sha" 2>/dev/null || true)"
     if [ -n "$sha" ]; then
       printf '{"ContentLength":%s,"Metadata":{"sha256":"%s"}}\n' "$(stat -c%s "$file")" "$sha"
@@ -27,6 +33,30 @@ case "$1 $2" in
       # Объект, залитый мимо драйвера: метаданных нет.
       printf '{"ContentLength":%s,"Metadata":{}}\n' "$(stat -c%s "$file")"
     fi
+    ;;
+
+  "s3api put-object")
+    key=""; body=""; meta=""; once=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --key) key="$2";;
+        --body) body="$2";;
+        --metadata) meta="${2#sha256=}";;
+        --if-none-match) once=1;;
+      esac
+      shift
+    done
+    if [ -n "$once" ] && [ -n "${MXP_FAKE_S3_OLD_CLI:-}" ]; then
+      echo "Unknown options: --if-none-match, *" >&2; exit 252
+    fi
+    file="$(key_path "$key")"
+    # MXP_FAKE_S3_RACE — кто-то успел положить объект между проверкой и заливкой.
+    [ -n "${MXP_FAKE_S3_RACE:-}" ] && printf 'чужой' > "$file"
+    if [ -n "$once" ] && [ -f "$file" ]; then
+      echo "An error occurred (PreconditionFailed) when calling the PutObject operation" >&2; exit 254
+    fi
+    cp "$body" "$file"
+    printf '%s' "$meta" > "$file.sha"
     ;;
 
   "s3 cp")

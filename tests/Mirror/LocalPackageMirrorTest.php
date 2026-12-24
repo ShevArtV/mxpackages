@@ -114,4 +114,21 @@ final class LocalPackageMirrorTest extends TestCase
 
         self::assertSame(['b.transport.zip'], array_keys($mirror->listArchives()));
     }
+
+    /** Копия кладётся рядом, сверяется и ставится на место целиком. */
+    public function testArchiveIsPlacedAsWhole(): void
+    {
+        $dir = sys_get_temp_dir() . '/mxp-m-' . bin2hex(random_bytes(4));
+        mkdir($dir . '/src', 0777, true);
+        file_put_contents($dir . '/src/a', 'one');
+        $mirror = new LocalPackageMirror($dir . '/mirror');
+
+        $wrong = $mirror->put($dir . '/src/a', 'a-1.0.0-pl.transport.zip', hash('sha256', 'другое'));
+        self::assertFalse($wrong['success']);
+        self::assertFalse($mirror->has('a-1.0.0-pl.transport.zip'));
+
+        self::assertTrue($mirror->put($dir . '/src/a', 'a-1.0.0-pl.transport.zip', hash('sha256', 'one'))['success']);
+        self::assertSame(['.', '..', 'a-1.0.0-pl.transport.zip'], scandir($dir . '/mirror'));
+        exec('rm -rf ' . escapeshellarg($dir));
+    }
 }

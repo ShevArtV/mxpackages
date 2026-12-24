@@ -21,7 +21,8 @@ class LockInstaller
     /**
      * Пакет не трогается, если стоит не ниже нужного. $downgrade снимает эту
      * защиту — нужен для отката: после `git revert` реестра обычный install
-     * ничего бы не сделал.
+     * ничего бы не сделал. Та же версия, поставленная из другого архива,
+     * ставится заново.
      *
      * Идём проходами и повторяем неудачные установки, пока на проходе есть хоть
      * один успех: зависимости объявляют не все пакеты, и упавшая из-за
@@ -31,7 +32,6 @@ class LockInstaller
      */
     public function install(bool $dryRun = false, bool $downgrade = false): array
     {
-        $installer = $this->ws->installer();
         $pending = $this->ws->lock()->read();
         $result = [];
         $failures = [];
@@ -40,42 +40,20 @@ class LockInstaller
             $progress = false;
             foreach ($pending as $name => $entry) {
                 $name = (string) $name;
-                $installed = $installer->installedVersion($name);
+                [$action, $message] = $this->decide($name, $entry, $downgrade);
 
-                if ($installed !== null) {
-                    $sameOrNewer = version_compare($installed, $entry['version'], '>=');
-                    if ($sameOrNewer && !($downgrade && $installed !== $entry['version'])) {
-                        $result[] = ['package' => $name, 'action' => 'skip', 'message' => "стоит {$installed}"];
-                        unset($pending[$name], $failures[$name]);
+                if ($action !== 'skip' && !$dryRun) {
+                    $installed = $this->installEntry($entry);
+                    if (!$installed['success']) {
+                        $failures[$name] = $installed['message'];
                         continue;
                     }
+                    $message = $installed['message'];
+                    $progress = true;
                 }
 
-                $action = $installed === null
-                    ? 'install'
-                    : ($downgrade && version_compare($installed, $entry['version'], '>') ? 'downgrade' : 'upgrade');
-
-                if ($dryRun) {
-                    $result[] = ['package' => $name, 'action' => $action, 'message' => "план: {$entry['version']}"];
-                    unset($pending[$name]);
-                    continue;
-                }
-
-                $archive = $this->ws->fetchVerified($entry);
-                if ($archive['path'] === null) {
-                    $failures[$name] = $archive['error'];
-                    continue;
-                }
-
-                $installResult = $installer->installArchive((string) $entry['signature'], $archive['path'], $this->ws->providers()->idOf((string) ($entry['origin'] ?? '')), (string) $entry['sha256']);
-                if (!$installResult['success']) {
-                    $failures[$name] = $installResult['message'];
-                    continue;
-                }
-
-                $result[] = ['package' => $name, 'action' => $action, 'message' => $installResult['message']];
+                $result[] = ['package' => $name, 'action' => $action, 'message' => $message];
                 unset($pending[$name], $failures[$name]);
-                $progress = true;
             }
         } while ($progress && $pending);
 
@@ -84,6 +62,58 @@ class LockInstaller
         }
 
         return $result;
+    }
+
+    /**
+     * Что делать с пакетом.
+     *
+     * @param array<string, mixed> $entry
+     * @return array{0: string, 1: string} действие и пояснение
+     */
+    private function decide(string $name, array $entry, bool $downgrade): array
+    {
+        $wanted = (string) $entry['version'];
+        $installed = $this->ws->installer()->installedVersion($name);
+        if ($installed === null) {
+            return ['install', "план: {$wanted}"];
+        }
+
+        $order = version_compare($installed, $wanted);
+        if ($order < 0) {
+            return ['upgrade', "план: {$wanted}"];
+        }
+        if ($order > 0) {
+            return $downgrade ? ['downgrade', "план: {$wanted}"] : ['skip', "стоит {$installed}"];
+        }
+
+        $sum = $this->ws->installer()->installedSha256($name);
+
+        return $sum !== null && $sum !== ($entry['sha256'] ?? '')
+            ? ['rebuild', "план: {$wanted} — стоит та же версия из другого архива"]
+            : ['skip', "стоит {$installed}"];
+    }
+
+    /**
+     * @param array<string, mixed> $entry
+     * @return array{success: bool, message: string}
+     */
+    private function installEntry(array $entry): array
+    {
+        try {
+            $archive = $this->ws->fetchVerified($entry);
+        } catch (\RuntimeException $e) {
+            return ['success' => false, 'message' => $e->getMessage()];
+        }
+        if ($archive['path'] === null) {
+            return ['success' => false, 'message' => $archive['error']];
+        }
+
+        return $this->ws->installer()->installArchive(
+            (string) $entry['signature'],
+            $archive['path'],
+            $this->ws->providers()->idOf((string) ($entry['origin'] ?? '')),
+            (string) $entry['sha256']
+        );
     }
 
     /**
@@ -109,11 +139,6 @@ class LockInstaller
             return ['success' => true, 'message' => "{$entry['signature']} будет установлен заново из зеркала ({$was})"];
         }
 
-        $archive = $this->ws->fetchVerified($entry);
-        if ($archive['path'] === null) {
-            return ['success' => false, 'message' => $archive['error']];
-        }
-
-        return $this->ws->installer()->installArchive((string) $entry['signature'], $archive['path'], $this->ws->providers()->idOf((string) ($entry['origin'] ?? '')), (string) $entry['sha256']);
+        return $this->installEntry($entry);
     }
 }

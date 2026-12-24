@@ -6,6 +6,10 @@ namespace MxPackages\Mirror;
 
 use MxPackages\Http\Downloader;
 
+if (!interface_exists(PackageMirrorInterface::class)) {
+    exit; // файл открыт напрямую, мимо автозагрузки
+}
+
 /**
  * Зеркало за HTTP-префиксом — только чтение.
  *
@@ -62,14 +66,12 @@ final class HttpPackageMirror implements PackageMirrorInterface
             return $cached;
         }
 
-        $target = $this->cache->ensureWritable()
-            ? $this->cache->path() . $archive
-            : sys_get_temp_dir() . '/' . $archive;
+        return $this->cache->receive($archive, function (string $target) use ($archive): bool {
+            $error = $this->downloader->download($this->prefix . rawurlencode($archive), $target, $this->auth);
+            $this->lastError = (string) $error;
 
-        $error = $this->downloader->download($this->prefix . rawurlencode($archive), $target, $this->auth);
-        $this->lastError = (string) $error;
-
-        return $error === null ? $target : null;
+            return $error === null;
+        });
     }
 
     public function lastError(): string
@@ -95,13 +97,6 @@ final class HttpPackageMirror implements PackageMirrorInterface
     public function publish(string $source, string $archive, string $sha256, bool $dryRun = false): array
     {
         return $this->put($source, $archive, $sha256);
-    }
-
-    public function drop(string $archive): string
-    {
-        $this->cache->drop($archive);
-
-        return 'зеркало доступно только на чтение — архив в нём остался';
     }
 
     public function listArchives(): array

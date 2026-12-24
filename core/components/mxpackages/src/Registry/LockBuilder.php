@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace MxPackages\Registry;
 
+use MxPackages\Support\Signature;
+
 /**
  * Пересборка реестра по тому, что стоит на сайте (`lock`): baseline при
  * подключении сайта и аварийный инструмент.
@@ -23,70 +25,112 @@ class LockBuilder
     }
 
     /**
-     * Без $force отказывается писать, если в реестре есть пакет, которого на
-     * сайте нет: иначе тихо выкинет то, что добавил коллега, и на проде этот
-     * пакет не поставится.
+     * Без $apply — только план: ни реестр, ни зеркало не меняются.
      *
-     * Архив каждого пакета уходит в зеркало до записи в реестр; пакет без
-     * архива в `core/packages/` пропускается с предупреждением.
+     * Без $force запись отклоняется, если реестр потерял бы пакет, которого на
+     * сайте нет (его мог добавить коллега), или сменил бы сумму архива той же
+     * версии (на других сайтах стоит прежняя сборка).
      *
-     * @return array{written: bool, entries: array, missing: array<int, string>, warnings: array<int, string>}
+     * Архив каждого пакета уходит в зеркало до записи в реестр. Из зеркала
+     * ничего не удаляется: на прежние архивы могут ссылаться другие реестры.
+     *
+     * @return array{written: bool, entries: array<string, array<string, mixed>>, missing: array<int, string>, blocked: array<int, string>, warnings: array<int, string>}
      */
-    public function rebuild(bool $force = false): array
+    public function rebuild(bool $apply = false, bool $force = false): array
     {
         $state = $this->state->packages();
-        $current = $this->ws->lock()->read();
-        $warnings = [];
+        $current = $this->ws->lock()->readOrEmpty();
+        $result = ['written' => false, 'entries' => [], 'missing' => [], 'blocked' => [], 'warnings' => []];
 
-        $missing = [];
         foreach (array_keys($current) as $name) {
             if (!isset($state[strtolower((string) $name)])) {
-                $missing[] = (string) $name;
+                $result['missing'][] = (string) $name;
             }
         }
-        if ($missing && !$force) {
-            return ['written' => false, 'entries' => [], 'missing' => $missing, 'warnings' => $warnings];
-        }
 
-        $entries = [];
         foreach ($state as $item) {
-            $signature = $item['signature'];
-            $archive = $signature . '.transport.zip';
-            $source = $this->ws->installer()->packagesPath() . $archive;
-
-            if (!is_readable($source)) {
-                $warnings[] = "{$item['name']}: архив {$archive} не найден в core/packages/, пакет пропущен";
+            $key = LockFile::keyOf($current, $item['name']);
+            $previous = $key !== null ? $current[$key] : [];
+            $sameSignature = ($previous['signature'] ?? '') === $item['signature'];
+            $entry = $this->entry($item, $sameSignature ? $previous : [], $result['warnings']);
+            if ($entry === null) {
                 continue;
             }
-            $stored = $this->ws->putToMirror($source, $archive);
-            if (!$stored['success']) {
-                $warnings[] = "{$item['name']}: {$stored['message']}";
-                continue;
+            if ($sameSignature && !empty($previous['sha256']) && $previous['sha256'] !== $entry['sha256']) {
+                $result['blocked'][] = "{$item['name']}: у {$item['signature']} сменится сумма архива"
+                    . " ({$previous['sha256']} → {$entry['sha256']})";
             }
-            $previousKey = LockFile::keyOf($current, $item['name']);
-            $previous = $previousKey !== null ? $current[$previousKey] : [];
-            if (!empty($previous['archive']) && $previous['archive'] !== $archive) {
-                $this->ws->dropFromMirror((string) $previous['archive']);
-            }
+            $result['entries'][$item['name']] = $entry;
+        }
+        $result['entries'] = LockFile::sortByDependencies($result['entries']);
 
-            $entries[$item['name']] = [
-                'version' => $item['version'],
-                'signature' => $signature,
-                // Ручная правка origin (например, выбор одного из двух провайдеров
-                // modstore) переживает пересборку, если версия не сменилась.
-                'origin' => ($previous['signature'] ?? '') === $signature && !empty($previous['origin'])
-                    ? (string) $previous['origin']
-                    : $this->ws->providers()->originOf($item['provider']),
-                'archive' => $archive,
-                'sha256' => hash_file('sha256', $source),
-                'size' => filesize($source),
-                'requires' => $item['requires'],
-            ];
+        if (!$apply || (!$force && ($result['missing'] || $result['blocked']))) {
+            return $result;
         }
 
-        $entries = LockFile::sortByDependencies($entries);
-        $this->ws->lock()->write($entries);
+        foreach ($result['entries'] as $name => $entry) {
+            $source = $this->ws->installer()->packagesPath() . $entry['archive'];
+            if (!is_readable($source)) {
+                continue; // прежняя запись: архив уже в зеркале, о нём предупредили
+            }
+            $stored = $this->ws->putToMirror($source, $entry['archive']);
+            if (!$stored['success']) {
+                $result['warnings'][] = "{$name}: {$stored['message']}";
+                $key = LockFile::keyOf($current, (string) $name);
+                if ($key === null) {
+                    unset($result['entries'][$name]);
+                } else {
+                    $result['entries'][$name] = $current[$key];
+                }
+            }
+        }
+        $this->ws->lock()->write($result['entries']);
+        $result['written'] = true;
 
-        return ['written' => true, 'entries' => $entries, 'missing' => $missing, 'warnings' => $warnings];
+        return $result;
+    }
+
+    /**
+     * Запись реестра по установленному пакету; null — зафиксировать нечего.
+     *
+     * @param array<string, mixed> $item     Строка InstalledState.
+     * @param array<string, mixed> $previous Прежняя запись той же signature либо [].
+     * @param array<int, string>   $warnings
+     * @return array<string, mixed>|null
+     */
+    private function entry(array $item, array $previous, array &$warnings): ?array
+    {
+        if (!Signature::isValid($item['signature'])) {
+            $warnings[] = Signature::printable($item['name']) . ': недопустимая signature, пакет пропущен';
+
+            return null;
+        }
+        $archive = Signature::archive($item['signature']);
+        $source = $this->ws->installer()->packagesPath() . $archive;
+        if (!is_readable($source)) {
+            $warnings[] = "{$item['name']}: архив {$archive} не найден в core/packages/, "
+                . ($previous ? 'прежняя запись оставлена как есть' : 'пакет пропущен');
+
+            return $previous ?: null;
+        }
+
+        $sha256 = (string) hash_file('sha256', $source);
+        if ($item['sha256'] !== null && $item['sha256'] !== $sha256) {
+            $warnings[] = "{$item['name']}: архив в core/packages/ не тот, из которого пакет поставлен";
+        }
+
+        return [
+            'version' => $item['version'],
+            'signature' => $item['signature'],
+            // Ручная правка origin (например, выбор одного из двух провайдеров
+            // modstore) переживает пересборку, если версия не сменилась.
+            'origin' => !empty($previous['origin'])
+                ? (string) $previous['origin']
+                : $this->ws->providers()->originOf($item['provider']),
+            'archive' => $archive,
+            'sha256' => $sha256,
+            'size' => filesize($source),
+            'requires' => $item['requires'],
+        ];
     }
 }

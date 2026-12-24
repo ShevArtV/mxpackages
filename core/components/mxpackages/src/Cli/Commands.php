@@ -175,20 +175,38 @@ final class Commands
 
     private function lock(): int
     {
-        $result = (new LockBuilder($this->ws, new InstalledState($this->ws->modx())))->rebuild($this->args->flag('force'));
-        if (!$result['written']) {
-            $this->out->line('✗ Реестр не перезаписан: в нём есть пакеты, которых на этом сайте нет.');
-            $this->out->line('  ' . implode(', ', $result['missing']));
-            $this->out->line('  Сначала выполни install. Если пакеты убраны намеренно, повтори с --force.');
+        $result = (new LockBuilder($this->ws, new InstalledState($this->ws->modx())))
+            ->rebuild($this->apply(), $this->args->flag('force'));
 
-            return 1;
+        $rows = [];
+        foreach ($result['entries'] as $name => $entry) {
+            $rows[] = ['package' => (string) $name, 'version' => (string) $entry['version'], 'origin' => (string) ($entry['origin'] ?? '')];
         }
+        $this->out->table($rows, ['package' => 'пакет', 'version' => 'версия', 'origin' => 'источник']);
+        $this->out->line();
         foreach ($result['warnings'] as $warning) {
             $this->out->line('  ⚠ ' . $warning);
         }
-        $this->out->line('✓ Реестр пересобран: ' . count($result['entries']) . ' пакетов.');
+        foreach ($result['blocked'] as $blocked) {
+            $this->out->line('  ⚠ ' . $blocked);
+        }
+        if ($result['missing']) {
+            $this->out->line('  ⚠ в реестре есть, на сайте нет — из реестра уйдут: ' . implode(', ', $result['missing']));
+        }
 
-        return $result['warnings'] ? 1 : 0;
+        if ($result['written']) {
+            $this->out->line('✓ Реестр пересобран: ' . count($result['entries']) . ' пакетов.');
+
+            return $result['warnings'] ? 1 : 0;
+        }
+        if ($this->apply()) {
+            $this->out->line('✗ Реестр не перезаписан: сначала выполни install --apply. Если перемены намеренные, повтори с --force.');
+
+            return 1;
+        }
+        $this->out->line('Это план. Повтори с --apply, чтобы записать реестр.');
+
+        return 0;
     }
 
     private function prune(): int

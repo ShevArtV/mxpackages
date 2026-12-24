@@ -36,6 +36,14 @@ final class FakeInstaller extends Installer
     /** @var array<string, int> signature => provider id, переданный в installArchive */
     public $providers = [];
 
+    /** @var array<string, string> имя (нижний регистр) => записанная сумма установленного архива */
+    public $installedSums = [];
+
+    public function installedSha256(string $packageName): ?string
+    {
+        return $this->installedSums[strtolower($packageName)] ?? null;
+    }
+
     public function installedVersion(string $packageName): ?string
     {
         return $this->versions[strtolower($packageName)] ?? null;

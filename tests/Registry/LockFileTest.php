@@ -113,9 +113,63 @@ final class LockFileTest extends TestCase
         exec('rm -rf ' . escapeshellarg(dirname($path)));
     }
 
-    public function testMissingFileReadsAsEmpty(): void
+    private function file(string $content): LockFile
     {
-        self::assertSame([], (new LockFile(sys_get_temp_dir() . '/mxp-nope/packages.lock.php'))->read());
+        $path = sys_get_temp_dir() . '/mxp-lock-' . bin2hex(random_bytes(4)) . '.php';
+        file_put_contents($path, $content);
+        $this->files[] = $path;
+
+        return new LockFile($path);
+    }
+
+    /** @var array<int, string> */
+    private $files = [];
+
+    protected function tearDown(): void
+    {
+        array_map('unlink', array_filter($this->files, 'file_exists'));
+    }
+
+    public function testMissingFileIsAnErrorExceptForCommandsThatCreateIt(): void
+    {
+        $lock = new LockFile(sys_get_temp_dir() . '/mxp-nope/packages.lock.php');
+        self::assertSame([], $lock->readOrEmpty());
+
+        $this->expectException(\RuntimeException::class);
+        $lock->read();
+    }
+
+    /** @dataProvider broken */
+    public function testBrokenFileIsAnError(string $content): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->file($content)->readOrEmpty();
+    }
+
+    public function broken(): array
+    {
+        return [
+            'не массив' => ['<?php return 1;'],
+            'пустой файл' => [''],
+            'чужое имя архива' => ["<?php return ['a' => ['version' => '1', 'signature' => 'a-1.0.0-pl', 'archive' => '../a-1.0.0-pl.transport.zip']];"],
+            'пустая signature' => ["<?php return ['a' => ['version' => '1', 'signature' => '', 'archive' => '.transport.zip']];"],
+        ];
+    }
+
+    public function testWriteKeepsLinkAndModeAndLeavesNoTemporaryFiles(): void
+    {
+        $dir = sys_get_temp_dir() . '/mxp-lock-' . bin2hex(random_bytes(4));
+        mkdir($dir . '/real', 0755, true);
+        file_put_contents($dir . '/real/lock.php', '<?php return [];');
+        chmod($dir . '/real/lock.php', 0640);
+        symlink($dir . '/real/lock.php', $dir . '/lock.php');
+
+        (new LockFile($dir . '/lock.php'))->write([]);
+
+        self::assertTrue(is_link($dir . '/lock.php'));
+        self::assertSame(0640, fileperms($dir . '/real/lock.php') & 0777);
+        self::assertSame(['.', '..', 'lock.php'], scandir($dir . '/real'));
+        exec('rm -rf ' . escapeshellarg($dir));
     }
 
     public function testKeyIsFoundCaseInsensitively(): void

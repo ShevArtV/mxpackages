@@ -18,9 +18,6 @@ final class FakeMirror implements PackageMirrorInterface
     public $put = [];
 
     /** @var array<int, string> */
-    public $dropped = [];
-
-    /** @var array<int, string> */
     public $published = [];
 
     /** @var string */
@@ -66,13 +63,6 @@ final class FakeMirror implements PackageMirrorInterface
         $this->published[] = $archive;
 
         return ['success' => true, 'message' => 'залит', 'changed' => true];
-    }
-
-    public function drop(string $archive): string
-    {
-        $this->dropped[] = $archive;
-
-        return 'снят';
     }
 
     public function listArchives(): array
