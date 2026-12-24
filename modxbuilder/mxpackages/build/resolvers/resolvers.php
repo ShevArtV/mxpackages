@@ -7,4 +7,7 @@ return [
             'target' => "return MODX_CORE_PATH . 'components/';",
         ],
     ],
+    'php' => [
+        ['source' => $this->config['resolvers'] . 'uninstall.resolver.php'],
+    ],
 ];
