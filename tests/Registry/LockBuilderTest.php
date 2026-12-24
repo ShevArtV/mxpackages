@@ -91,4 +91,80 @@ final class LockBuilderTest extends TestCase
         self::assertSame($previous['sha256'], $this->box->lock->read()['foo']['sha256']);
         self::assertCount(1, $result['warnings']);
     }
+
+    /** Два пакета, у foo записана сумма установленного архива. */
+    private function twoPackages(string $recorded): void
+    {
+        $record = ['mxpackages' => ['sha256' => $recorded, 'installed' => '2026-01-01 10:00:00']];
+        $this->box->modx->objects['transport.modTransportPackage'] = [
+            new FakePackage('foo-1.0.0-pl', '2026-01-01 10:00:00', ['attributes' => $record]),
+            new FakePackage('bar-1.0.0-pl', '2026-01-01 10:00:00'),
+        ];
+        $this->box->archive('foo-1.0.0-pl', 'core/packages');
+        $this->box->archive('bar-1.0.0-pl', 'core/packages');
+    }
+
+    public function testArchiveOtherThanInstalledIsRefused(): void
+    {
+        $this->twoPackages(str_repeat('0', 64));
+
+        self::assertCount(1, $this->builder()->rebuild()['refused']);
+        $result = $this->builder()->rebuild(true);
+        self::assertCount(1, $result['refused']);
+        self::assertSame(['bar'], array_keys($this->box->lock->read()));
+        self::assertSame(['bar-1.0.0-pl.transport.zip'], $this->box->mirror->put);
+
+        $forced = $this->builder()->rebuild(true, true);
+        self::assertSame([], $forced['refused']);
+        self::assertEqualsCanonicalizing(['bar', 'foo'], array_keys($this->box->lock->read()));
+    }
+
+    public function testRefusedPackageKeepsPreviousEntry(): void
+    {
+        $this->twoPackages(str_repeat('0', 64));
+        $previous = $this->box->archive('foo-1.0.0-pl', 'mirror', 'верная сборка');
+        $this->box->lock->write(['foo' => $previous]);
+
+        $this->builder()->rebuild(true);
+
+        self::assertSame($previous['sha256'], $this->box->lock->read()['foo']['sha256']);
+        self::assertSame(['bar-1.0.0-pl.transport.zip'], $this->box->mirror->put);
+    }
+
+    public function testInterruptedPackageIsNeverRecorded(): void
+    {
+        $this->twoPackages(hash('sha256', 'архив foo-1.0.0-pl'));
+        $this->box->installer->pending()->begin('foo-1.0.0-pl');
+
+        $result = $this->builder()->rebuild(true, true);
+
+        self::assertCount(1, $result['refused']);
+        self::assertSame(['bar'], array_keys($this->box->lock->read()));
+    }
+
+    public function testPackageWithoutRecordedSumIsAcceptedWithNotice(): void
+    {
+        $this->box->archive('foo-1.0.0-pl', 'core/packages');
+
+        $result = $this->builder()->rebuild(true);
+
+        self::assertTrue($result['written']);
+        self::assertSame([], $result['warnings']);
+        self::assertStringContainsString('foo', $result['notices'][0]);
+    }
+
+    public function testReadOnlyMirrorLeavesRegistryAlone(): void
+    {
+        $this->box->archive('foo-1.0.0-pl', 'core/packages');
+        $this->box->mirror->readOnly = true;
+
+        $result = $this->builder()->rebuild(true);
+        self::assertFalse($result['written']);
+        self::assertNotSame([], $result['refused']);
+        self::assertFileDoesNotExist($this->box->lock->path());
+
+        $this->box->lock->write(['foo' => $this->box->archive('foo-0.9.0-pl')]);
+        self::assertFalse($this->builder()->rebuild(true)['written']);
+        self::assertSame('0.9.0-pl', $this->box->lock->read()['foo']['version']);
+    }
 }

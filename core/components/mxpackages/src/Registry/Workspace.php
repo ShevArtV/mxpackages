@@ -69,19 +69,6 @@ class Workspace
     }
 
     /**
-     * Положить архив в зеркало.
-     *
-     * ⚠️ Успех — условие записи в реестр: иначе реестр сослался бы на архив,
-     * которого нет ни у кого, кроме этой машины.
-     *
-     * @return array{success: bool, message: string, changed: bool}
-     */
-    public function putToMirror(string $source, string $archive, bool $force = false): array
-    {
-        return $this->mirror->put($source, $archive, (string) hash_file('sha256', $source), $force);
-    }
-
-    /**
      * Архив записи реестра в локальном файле, сверенный по sha256.
      *
      * @param array<string, mixed> $entry

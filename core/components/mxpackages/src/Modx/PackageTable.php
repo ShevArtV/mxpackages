@@ -86,17 +86,38 @@ final class PackageTable
             : null;
     }
 
-    /** Запомнить сумму архива только что поставленной версии. */
+    /**
+     * Запомнить сумму архива только что поставленной версии.
+     *
+     * Время установки сдвигается позже остальных версий пакета: ядро пишет его
+     * с точностью до секунды и в поясе запустившего процесса, а текущая версия
+     * определяется по нему.
+     *
+     * @throws \RuntimeException Результат не записан.
+     */
     public function record(string $signature, string $sha256): void
     {
         $package = $this->modx->getObject('transport.modTransportPackage', ['signature' => $signature]);
         if (!$package) {
-            return;
+            throw new \RuntimeException("в базе нет записи о {$signature}: результат установки не сохранён");
         }
+
+        $latest = '';
+        foreach ($this->rows((string) $package->get('package_name'), true) as $other) {
+            if ($other->get('signature') !== $signature) {
+                $latest = max($latest, (string) $other->get('installed'));
+            }
+        }
+        if ($latest !== '' && strcmp((string) $package->get('installed'), $latest) <= 0) {
+            $package->set('installed', gmdate('Y-m-d H:i:s', (int) strtotime($latest . ' UTC') + 1));
+        }
+
         $attributes = $package->get('attributes');
         $attributes = is_array($attributes) ? $attributes : [];
         $attributes[self::RECORD] = ['sha256' => $sha256, 'installed' => (string) $package->get('installed')];
         $package->set('attributes', $attributes);
-        $package->save();
+        if (!$package->save()) {
+            throw new \RuntimeException("не удалось сохранить результат установки {$signature} в базе");
+        }
     }
 }

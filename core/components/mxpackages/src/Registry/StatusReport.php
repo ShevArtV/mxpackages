@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace MxPackages\Registry;
 
+use MxPackages\Support\Signature;
+
 /**
  * Чем сайт и зеркало расходятся с реестром. Ничего не меняет.
  */
@@ -24,13 +26,15 @@ class StatusReport
     /**
      * Вердикты: ok, missing (не стоит), outdated (стоит ниже), ahead (стоит новее),
      * content (версия та же, архив другой), no_archive (архива нет в зеркале),
-     * checksum (архив не сошёлся по sha256), unlocked (стоит, но в реестре нет).
+     * checksum (архив не сошёлся по sha256), unlocked (стоит, но в реестре нет),
+     * interrupted (установка прервана, содержимое неизвестно).
      *
      * @return array<int, array{package: string, wanted: string, installed: string, verdict: string, note: string}>
      */
     public function status(): array
     {
         $state = $this->state->packages();
+        $marks = $this->ws->installer()->pending()->all();
         $rows = [];
 
         foreach ($this->ws->lock()->read() as $name => $entry) {
@@ -38,6 +42,13 @@ class StatusReport
             [$verdict, $note] = $this->compareSite($entry, $state[$key] ?? null);
             if ($verdict !== 'ok') {
                 [$verdict, $note] = $this->checkArchive($entry) ?? [$verdict, $note];
+            }
+            $identifier = strtolower(Signature::identifier((string) $entry['signature']));
+            if (isset($marks[$identifier])) {
+                $note = "установка {$marks[$identifier]} прервана — install --apply поставит версию реестра"
+                    . ($verdict === 'no_archive' || $verdict === 'checksum' ? "; {$note}" : '');
+                $verdict = 'interrupted';
+                unset($marks[$identifier]);
             }
 
             $rows[] = [
@@ -51,16 +62,39 @@ class StatusReport
         }
 
         foreach ($state as $item) {
-            $rows[] = [
-                'package' => $item['name'],
-                'wanted' => '—',
-                'installed' => $item['version'],
-                'verdict' => 'unlocked',
-                'note' => 'поставлен мимо реестра — зафиксируй командой lock --apply',
-            ];
+            $identifier = strtolower(Signature::identifier((string) $item['signature']));
+            $rows[] = isset($marks[$identifier])
+                ? self::outsideRegistry($item['name'], $item['version'], $marks[$identifier])
+                : [
+                    'package' => $item['name'],
+                    'wanted' => '—',
+                    'installed' => $item['version'],
+                    'verdict' => 'unlocked',
+                    'note' => 'поставлен мимо реестра — зафиксируй командой lock --apply',
+                ];
+            unset($marks[$identifier]);
+        }
+        foreach ($marks as $identifier => $signature) {
+            $rows[] = self::outsideRegistry((string) $identifier, '—', $signature);
         }
 
         return $rows;
+    }
+
+    /**
+     * Прерванная установка пакета, которого нет в реестре.
+     *
+     * @return array{package: string, wanted: string, installed: string, verdict: string, note: string}
+     */
+    private static function outsideRegistry(string $name, string $installed, string $signature): array
+    {
+        return [
+            'package' => $name,
+            'wanted' => '—',
+            'installed' => $installed,
+            'verdict' => 'interrupted',
+            'note' => "установка {$signature} прервана, в реестре пакета нет — повтори add --apply; не нужен — затем remove --apply",
+        ];
     }
 
     /**

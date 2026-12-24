@@ -66,4 +66,106 @@ final class InstallerTest extends TestCase
         self::assertSame([], $this->box->modx->processors);
         self::assertSame([], glob($this->box->root . '/core/packages/*'));
     }
+
+    public function testInstallWithoutExpectedSumIsRefused(): void
+    {
+        $source = $this->box->archive('foo-1.0.0-pl', 'src');
+
+        self::assertFalse($this->installer()->installArchive('foo-1.0.0-pl', $this->box->root . '/src/' . $source['archive'])['success']);
+        self::assertSame([], $this->box->modx->processors);
+    }
+
+    /** Установить foo-2.0.0-pl с обработчиком процессора. */
+    private function upgrade(?callable $onInstall, ?FakePackage $package = null): array
+    {
+        $source = $this->box->archive('foo-2.0.0-pl', 'src');
+        $package = $package ?: new FakePackage('foo-2.0.0-pl', '2026-01-02 10:00:00');
+        $this->box->modx->objects[self::PACKAGE] = [new FakePackage('foo-1.0.0-pl', '2026-01-01 10:00:00'), $package];
+        $this->box->modx->onProcessor = static function (string $action, array $properties, \modX $modx) use ($onInstall): ?string {
+            return $action === 'workspace/packages/install' && $onInstall ? $onInstall($modx) : null;
+        };
+
+        return $this->installer()->installArchive('foo-2.0.0-pl', $this->box->root . '/src/' . $source['archive'], 0, $source['sha256']);
+    }
+
+    public function testMarkIsSetBeforeProcessorAndRemovedAfterSuccess(): void
+    {
+        $during = null;
+        $result = $this->upgrade(function () use (&$during): ?string {
+            $during = $this->installer()->pending()->all();
+
+            return null;
+        });
+
+        self::assertTrue($result['success'], $result['message']);
+        self::assertSame(['foo' => 'foo-2.0.0-pl'], $during);
+        self::assertSame([], $this->installer()->pending()->all());
+    }
+
+    /** @dataProvider failures */
+    public function testAnyFailureOfInstallationKeepsTheMark(callable $onInstall): void
+    {
+        self::assertFalse($this->upgrade($onInstall)['success']);
+        self::assertSame(['foo' => 'foo-2.0.0-pl'], $this->installer()->pending()->all());
+
+        self::assertFalse($this->upgrade($onInstall)['success']);
+        self::assertSame(['foo' => 'foo-2.0.0-pl'], $this->installer()->pending()->all());
+
+        self::assertTrue($this->upgrade(null)['success']);
+        self::assertSame([], $this->installer()->pending()->all());
+    }
+
+    public function failures(): array
+    {
+        return [
+            'процессор вернул ошибку' => [static function (): string {
+                return 'сбой';
+            }],
+            'ошибка PHP' => [static function (): void {
+                throw new \Error('Call to undefined function');
+            }],
+            'резолвер вернул false' => [static function (\modX $modx): ?string {
+                $modx->log(\modX::LOG_LEVEL_ERROR, 'xPDOVehicle resolver failed: type php (/x/foo.resolver)');
+
+                return null;
+            }],
+            'скрипт вернул false' => [static function (\modX $modx): ?string {
+                $modx->log(\modX::LOG_LEVEL_ERROR, 'xPDOScriptVehicle execution failed: (/x/foo.php)');
+
+                return null;
+            }],
+        ];
+    }
+
+    public function testResultThatWasNotSavedKeepsTheMark(): void
+    {
+        $package = new FakePackage('foo-2.0.0-pl', '2026-01-02 10:00:00');
+        $package->saves = false;
+
+        self::assertFalse($this->upgrade(null, $package)['success']);
+        self::assertSame(['foo' => 'foo-2.0.0-pl'], $this->installer()->pending()->all());
+    }
+
+    public function testRefusalBeforeInstallationRestoresTheMark(): void
+    {
+        $package = new FakePackage('foo-2.0.0-pl');
+        $package->unsatisfied = ['bar' => '>=1.0'];
+
+        self::assertFalse($this->upgrade(null, $package)['success']);
+        self::assertSame([], $this->installer()->pending()->all());
+
+        $this->installer()->pending()->begin('foo-1.5.0-pl');
+        self::assertFalse($this->upgrade(null, $package)['success']);
+        self::assertSame(['foo' => 'foo-1.5.0-pl'], $this->installer()->pending()->all());
+    }
+
+    public function testUninstallClearsTheMark(): void
+    {
+        $this->box->modx->objects[self::PACKAGE] = [new FakePackage('foo-2.0.0-pl')];
+        $this->installer()->pending()->begin('foo-2.0.0-pl');
+
+        self::assertStringStartsWith('снят', $this->installer()->uninstall(['foo'])['foo']);
+        self::assertSame('foo-2.0.0-pl', $this->box->modx->processors[0][1]['signature']);
+        self::assertSame([], $this->installer()->pending()->all());
+    }
 }

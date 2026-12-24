@@ -194,4 +194,11 @@ final class LocalPackageMirror implements PackageMirrorInterface
     {
         return ['success' => $success, 'message' => $message, 'changed' => $changed];
     }
+
+    public function withdraw(string $archive, string $sha256): bool
+    {
+        return is_file($this->path . $archive)
+            && hash_file('sha256', $this->path . $archive) === $sha256
+            && $this->drop($archive);
+    }
 }

@@ -56,4 +56,27 @@ final class StatusReportTest extends TestCase
         self::assertSame('ok', $this->row()['verdict']);
         self::assertNotSame('', $this->row()['note']);
     }
+
+    public function testInterruptedInstallationIsReported(): void
+    {
+        $record = ['mxpackages' => ['sha256' => $this->box->lock->read()['foo']['sha256'], 'installed' => '2026-01-01 10:00:00']];
+        self::assertSame('ok', $this->row($record)['verdict']);
+
+        $this->box->installer->pending()->begin('foo-2.0.0-pl');
+        $this->box->installer->pending()->begin('bar-1.0.0-pl');
+        self::assertSame('interrupted', $this->row($record)['verdict']);
+
+        $rows = (new StatusReport($this->box->workspace(), new InstalledState($this->box->modx)))->status();
+        self::assertSame(['foo', 'bar'], array_column($rows, 'package'));
+        self::assertSame('interrupted', $rows[1]['verdict']);
+    }
+
+    public function testInterruptedPackageOutsideRegistryIsReportedOnce(): void
+    {
+        $this->box->modx->objects['transport.modTransportPackage'] = [new FakePackage('bar-1.0.0-pl', '2026-01-01 10:00:00')];
+        $this->box->installer->pending()->begin('bar-1.0.0-pl');
+
+        $rows = (new StatusReport($this->box->workspace(), new InstalledState($this->box->modx)))->status();
+        self::assertSame(['missing', 'interrupted'], array_column($rows, 'verdict'));
+    }
 }

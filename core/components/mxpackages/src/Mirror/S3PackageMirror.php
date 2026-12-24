@@ -87,6 +87,9 @@ final class S3PackageMirror implements PackageMirrorInterface
         if (!is_readable($source)) {
             return self::result(false, "архив недоступен: {$source}");
         }
+        if (hash_file('sha256', $source) !== $sha256) {
+            return self::result(false, 'сумма архива не та, что у записи, — в зеркало не кладу');
+        }
 
         if (!$force) {
             try {
@@ -288,5 +291,20 @@ final class S3PackageMirror implements PackageMirrorInterface
     private static function result(bool $success, string $message, bool $changed = false): array
     {
         return ['success' => $success, 'message' => $message, 'changed' => $changed];
+    }
+
+    public function withdraw(string $archive, string $sha256): bool
+    {
+        $head = $this->headObject($archive);
+        if ($head === null || $this->metaSha($head) !== $sha256) {
+            return false;
+        }
+        $this->cache->withdraw($archive, $sha256);
+
+        return $this->cli->run([
+            's3api', 'delete-object',
+            '--bucket', $this->bucket,
+            '--key', $this->prefix . $archive,
+        ])['success'];
     }
 }

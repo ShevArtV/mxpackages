@@ -15,6 +15,9 @@ final class FakePackage
     /** @var array<string, string> неудовлетворённые зависимости */
     public $unsatisfied = [];
 
+    /** @var bool Что возвращает save(). */
+    public $saves = true;
+
     public function __construct(string $signature, ?string $installed = null, array $fields = [])
     {
         $this->fields = $fields + [
@@ -38,7 +41,7 @@ final class FakePackage
 
     public function save()
     {
-        return true;
+        return $this->saves;
     }
 
     public function getComparableVersion()

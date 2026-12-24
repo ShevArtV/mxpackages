@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Заглушка aws-cli для тестов S3PackageMirror.
 #
 # Держит «бакет» в каталоге MXP_FAKE_S3_STORE: объект — файл, его сумма — файл
@@ -57,6 +57,16 @@ case "$1 $2" in
     fi
     cp "$body" "$file"
     printf '%s' "$meta" > "$file.sha"
+    ;;
+
+  "s3api delete-object")
+    key=""
+    while [ $# -gt 0 ]; do
+      [ "$1" = "--key" ] && key="$2"
+      shift
+    done
+    file="$(key_path "$key")"
+    rm -f "$file" "$file.sha"
     ;;
 
   "s3 cp")

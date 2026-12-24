@@ -66,4 +66,39 @@ final class ManagerGuardTest extends TestCase
         self::assertNull(ManagerGuard::denied('/connectors/index.php', 'resource/update'));
         self::assertNull(ManagerGuard::denied('/index.php', ''));
     }
+
+    public function testNeighbourSectionsWork(): void
+    {
+        foreach (['lexicon/updatefromgrid', 'lexicon/create', 'lexicon/getlist', 'theme/getlist', 'namespace/getlist', 'namespace/create', 'namespace/update', 'namespace/remove'] as $action) {
+            self::assertNull(ManagerGuard::denied('/connectors/index.php', 'workspace/' . $action, ['name' => 'minishop2']), $action);
+        }
+        self::assertNull(ManagerGuard::denied('/connectors/index.php', 'workspace/namespace/removemultiple', ['namespaces' => 'a,b']));
+        self::assertNull(ManagerGuard::denied('/connectors/index.php', 'workspace/namespace/getlist', ['name' => 'mxpackages']));
+        self::assertNull(ManagerGuard::denied('/connectors/index.php', 'workspace/namespace/update', ['name' => 'a', 'path' => '/сайт/']));
+    }
+
+    /** @dataProvider ownNamespace */
+    public function testOwnNamespaceCannotBeChanged(string $action, array $params): void
+    {
+        self::assertNotNull(ManagerGuard::denied('/connectors/index.php', 'workspace/namespace/' . $action, $params));
+    }
+
+    public function ownNamespace(): array
+    {
+        return [
+            ['remove', ['name' => 'mxpackages']],
+            ['remove', ['name' => 'MxPackages ']],
+            ['remove', ['name' => "mxp\u{00E1}ckages"]],
+            ['removemultiple', ['namespaces' => 'a, mxpackages,b']],
+            ['updatefromgrid', ['data' => '{"name":"mx\\u0070ackages"}']],
+        ];
+    }
+
+    public function testPackageProcessorsAreClosedThroughNeighbourSections(): void
+    {
+        foreach (['workspace/lexicon/../packages/install', 'workspace/lexicon/packages/install', 'workspace/packages', 'workspace/providers'] as $action) {
+            self::assertNotNull(ManagerGuard::denied('/connectors/index.php', $action), $action);
+        }
+        self::assertNotNull(ManagerGuard::denied('/connectors/index.php', 'system/settings/update', ['key' => "mxp\u{00E1}ckages.block_manager_install"]));
+    }
 }

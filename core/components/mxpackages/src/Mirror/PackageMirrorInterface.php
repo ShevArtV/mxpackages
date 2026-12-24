@@ -93,4 +93,12 @@ interface PackageMirrorInterface
      * @return array<string, int>
      */
     public function listArchives(): array;
+
+    /**
+     * Убрать архив, который положила эта же команда, если он не установился.
+     *
+     * @param string $sha256 Сумма положенного архива: другой не трогается.
+     * @return bool Убран ли архив.
+     */
+    public function withdraw(string $archive, string $sha256): bool;
 }

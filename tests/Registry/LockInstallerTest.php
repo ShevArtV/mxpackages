@@ -173,4 +173,33 @@ final class LockInstallerTest extends TestCase
 
         self::assertSame('skip', (new LockInstaller($this->box->workspace()))->install()[0]['action']);
     }
+
+    /** @dataProvider installedVersions */
+    public function testInterruptedInstallationIsRepaired(string $installed, bool $downgrade): void
+    {
+        $this->box->lock->write(['Ace' => $this->box->archive('ace-1.8.0-pl')]);
+        $this->box->installer->versions = ['ace' => $installed];
+        $this->box->installer->pending()->begin('ace-1.9.0-pl');
+        $installer = new LockInstaller($this->box->workspace());
+
+        self::assertSame('repair', $installer->install(true, $downgrade)[0]['action']);
+        self::assertSame([], $this->box->installer->installed);
+        self::assertSame('repair', $installer->install(false, $downgrade)[0]['action']);
+        self::assertSame(['ace-1.8.0-pl'], $this->box->installer->installed);
+    }
+
+    public function installedVersions(): array
+    {
+        return [['1.8.0-pl', false], ['1.8.0-pl', true], ['1.9.0-pl', false], ['1.9.0-pl', true]];
+    }
+
+    public function testDamagedMarkFileIsAnError(): void
+    {
+        $this->box->lock->write(['Ace' => $this->box->archive('ace-1.8.0-pl')]);
+        file_put_contents($this->box->installer->pending()->path(), 'обрывок');
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('.mxpackages.pending.php');
+        (new LockInstaller($this->box->workspace()))->install(true);
+    }
 }

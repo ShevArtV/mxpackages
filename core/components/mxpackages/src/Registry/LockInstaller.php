@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace MxPackages\Registry;
 
+use MxPackages\Support\Signature;
+
 /**
  * Привести сайт к реестру (`install`) и переставить пакет заново (`reinstall`).
  * Ставит только из зеркала, со сверкой sha256.
@@ -22,7 +24,8 @@ class LockInstaller
      * Пакет не трогается, если стоит не ниже нужного. $downgrade снимает эту
      * защиту — нужен для отката: после `git revert` реестра обычный install
      * ничего бы не сделал. Та же версия, поставленная из другого архива,
-     * ставится заново.
+     * ставится заново. После прерванной установки версия реестра ставится всегда:
+     * тому, что записано в базе, верить нельзя.
      *
      * Идём проходами и повторяем неудачные установки, пока на проходе есть хоть
      * один успех: зависимости объявляют не все пакеты, и упавшая из-за
@@ -73,6 +76,10 @@ class LockInstaller
     private function decide(string $name, array $entry, bool $downgrade): array
     {
         $wanted = (string) $entry['version'];
+        $interrupted = $this->ws->installer()->pending()->of(Signature::identifier((string) $entry['signature']));
+        if ($interrupted !== null) {
+            return ['repair', "план: {$wanted} — установка {$interrupted} была прервана"];
+        }
         $installed = $this->ws->installer()->installedVersion($name);
         if ($installed === null) {
             return ['install', "план: {$wanted}"];

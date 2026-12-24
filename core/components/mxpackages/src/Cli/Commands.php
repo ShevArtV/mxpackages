@@ -199,35 +199,7 @@ final class Commands
         $result = (new LockBuilder($this->ws, new InstalledState($this->ws->modx())))
             ->rebuild($this->apply(), $this->args->flag('force'));
 
-        $rows = [];
-        foreach ($result['entries'] as $name => $entry) {
-            $rows[] = ['package' => (string) $name, 'version' => (string) $entry['version'], 'origin' => (string) ($entry['origin'] ?? '')];
-        }
-        $this->out->table($rows, ['package' => 'пакет', 'version' => 'версия', 'origin' => 'источник']);
-        $this->out->line();
-        foreach ($result['warnings'] as $warning) {
-            $this->out->line('  ⚠ ' . $warning);
-        }
-        foreach ($result['blocked'] as $blocked) {
-            $this->out->line('  ⚠ ' . $blocked);
-        }
-        if ($result['missing']) {
-            $this->out->line('  ⚠ в реестре есть, на сайте нет — из реестра уйдут: ' . implode(', ', $result['missing']));
-        }
-
-        if ($result['written']) {
-            $this->out->line('✓ Реестр пересобран: ' . count($result['entries']) . ' пакетов.');
-
-            return $result['warnings'] ? 1 : 0;
-        }
-        if ($this->apply()) {
-            $this->out->line('✗ Реестр не перезаписан: сначала выполни install --apply. Если перемены намеренные, повтори с --force.');
-
-            return 1;
-        }
-        $this->out->line('Это план. Повтори с --apply, чтобы записать реестр.');
-
-        return 0;
+        return (new LockOutput($this->out))->show($result, $this->apply());
     }
 
     private function prune(): int

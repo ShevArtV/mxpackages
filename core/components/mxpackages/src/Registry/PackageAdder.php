@@ -8,6 +8,7 @@ use MxPackages\Modx\Installer;
 use MxPackages\Modx\ProviderClient;
 use MxPackages\Support\Signature;
 use MxPackages\Support\TempDir;
+use MxPackages\Support\Unfinished;
 
 /**
  * Ввести пакет в реестр или поднять его версию (`add`, `update`).
@@ -77,7 +78,8 @@ class PackageAdder
             $expected = $known ?? $identifier ?? $name;
 
             $candidate = $this->obtain($name, $origin, $version, $file, $expected, $temporary);
-            $refusal = $this->refusal($candidate, $previous, $sha256, $force);
+            $refusal = $this->refusal($candidate, $previous, $sha256, $force)
+                ?? ($force ? null : $this->installedOtherwise($name, $candidate, $previous));
             if ($refusal === null && $apply && $sha256 === null && $this->confirmSum && $origin !== ProviderClient::ORIGIN_FILE) {
                 $refusal = "подтвердите архив {$candidate['signature']} с {$candidate['location']}: сверьте сумму и повторите с --sha256={$candidate['sha256']}";
             }
@@ -195,6 +197,25 @@ class PackageAdder
     }
 
     /**
+     * Стоит ли эта же версия из другого архива, когда сверить с реестром нечего.
+     *
+     * @param array<string, string> $candidate
+     * @param array<string, mixed>  $previous
+     */
+    private function installedOtherwise(string $name, array $candidate, array $previous): ?string
+    {
+        $installer = $this->ws->installer();
+        $sum = $installer->installedSha256($name);
+        if (($previous['signature'] ?? '') === $candidate['signature'] || $sum === null || $sum === $candidate['sha256']
+            || $installer->installedVersion($name) !== Installer::versionFromSignature($candidate['signature'])) {
+            return null;
+        }
+
+        return "{$candidate['signature']} уже стоит из другого архива ({$sum}, у этого {$candidate['sha256']})."
+            . ' Если сборка переиздана намеренно, повторите с --force';
+    }
+
+    /**
      * Зеркало раньше установки, реестр последним: сбой на любом шаге не оставляет
      * ни реестра без архива, ни установленного пакета, которого нет в зеркале.
      *
@@ -212,19 +233,27 @@ class PackageAdder
     ): array {
         $signature = $candidate['signature'];
         $archive = Signature::archive($signature);
-        $published = $this->ws->putToMirror($candidate['path'], $archive, $force);
+        $deposit = new MirrorDeposit($this->ws->mirror(), $archive, $candidate['sha256']);
+        $published = $deposit->put($candidate['path'], $force);
         if (!$published['success']) {
             return self::fail("архив не попал в зеркало: {$published['message']}. Пакет не ставился, реестр не менялся");
         }
 
-        $installed = $this->ws->installer()->installArchive(
-            $signature,
-            $candidate['path'],
-            $this->ws->providers()->idOf($origin),
-            $candidate['sha256']
-        );
+        $step = Unfinished::begin([$deposit, 'rollback']);
+        try {
+            $installed = $this->ws->installer()->installArchive(
+                $signature,
+                $candidate['path'],
+                $this->ws->providers()->idOf($origin),
+                $candidate['sha256']
+            );
+        } finally {
+            Unfinished::end($step);
+        }
         if (!$installed['success']) {
-            return self::fail($installed['message'] . '. Реестр не менялся');
+            $left = $deposit->rollback();
+
+            return self::fail($installed['message'] . '. Реестр не менялся' . ($left === '' ? '' : ". {$left}"));
         }
 
         // Имя из БД: провайдер и имя файла могут отличаться регистром от package_name.

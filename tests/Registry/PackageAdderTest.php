@@ -165,4 +165,48 @@ final class PackageAdderTest extends TestCase
         self::assertTrue($result['success'], $result['message']);
         self::assertSame(['pdotools'], $this->box->lock->read()['Foo']['requires']);
     }
+
+    private function addFile(string $signature, bool $force = false): array
+    {
+        $file = $this->box->root . '/src/' . $signature . '.transport.zip';
+
+        return $this->adder()->add('foo', 'file', null, $file, true, $force);
+    }
+
+    public function testFailedArchiveDoesNotStayInMirror(): void
+    {
+        $this->box->archive('foo-1.0.0-pl', 'src');
+        $this->box->installer->failWhen = static function (): string {
+            return 'сбой';
+        };
+
+        self::assertFalse($this->addFile('foo-1.0.0-pl')['success']);
+        self::assertFalse($this->box->mirror->has('foo-1.0.0-pl.transport.zip'));
+        self::assertSame([], $this->box->lock->read());
+    }
+
+    public function testArchiveOverwrittenByFailedAddIsReturned(): void
+    {
+        $previous = $this->box->archive('foo-1.0.0-pl', 'mirror', 'прежняя сборка');
+        $this->box->archive('foo-1.0.0-pl', 'src', 'новая сборка');
+        $this->box->installer->failWhen = static function (): string {
+            return 'сбой';
+        };
+
+        self::assertFalse($this->addFile('foo-1.0.0-pl', true)['success']);
+        self::assertSame($previous['sha256'], hash_file('sha256', $this->box->root . '/mirror/' . $previous['archive']));
+    }
+
+    public function testInstalledBuildIsNotReplacedWithoutForce(): void
+    {
+        $this->box->archive('foo-1.0.0-pl', 'src', 'другая сборка');
+        $this->box->installer->versions = ['foo' => '1.0.0-pl'];
+        $this->box->installer->installedSums = ['foo' => str_repeat('0', 64)];
+
+        $refused = $this->addFile('foo-1.0.0-pl');
+        self::assertFalse($refused['success']);
+        self::assertStringContainsString('--force', $refused['message']);
+        $this->assertUntouched();
+        self::assertTrue($this->addFile('foo-1.0.0-pl', true)['success']);
+    }
 }

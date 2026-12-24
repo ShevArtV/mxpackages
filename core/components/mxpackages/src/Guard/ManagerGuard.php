@@ -23,8 +23,11 @@ final class ManagerGuard
 {
     public const SETTING = 'mxpackages.block_manager_install';
 
-    /** Разделы процессоров ядра, где разрешено только чтение. */
-    private const SECTION = '#^workspace/#';
+    /** Процессоры ядра, где разрешено только чтение: пакеты, провайдеры и корень раздела. */
+    private const SECTION = '#^workspace/([^/]*$|.*(packages|providers))#';
+
+    /** Пространства имён: удаление своего унесло бы и настройку. */
+    private const NAMESPACES = '#^workspace/namespace/(.*/)?(?!get)[^/]+$#';
 
     /** Чтение: списки и карточки. Всё остальное в разделе меняет сайт. */
     private const READ = [
@@ -95,7 +98,10 @@ final class ManagerGuard
             return in_array($action, self::READ, true) ? null : $action;
         }
 
-        return preg_match(self::SETTINGS, $action) && self::mentionsOwnSetting($params) ? $action : null;
+        $own = (preg_match(self::SETTINGS, $action) && self::mentions($params, '\.'))
+            || (preg_match(self::NAMESPACES, $action) && self::mentions($params, '$'));
+
+        return $own ? $action : null;
     }
 
     /** Привести action к одному написанию — так, как его в итоге прочтут ядро и файловая система. */
@@ -108,12 +114,16 @@ final class ManagerGuard
         }));
     }
 
-    /** @param mixed $value */
-    private static function mentionsOwnSetting($value, int $depth = 0): bool
+    /**
+     * Есть ли среди имён и значений запроса имя пакета, за которым следует $tail.
+     *
+     * @param mixed $value
+     */
+    private static function mentions($value, string $tail, int $depth = 0): bool
     {
         if (is_array($value)) {
             foreach ($value as $key => $item) {
-                if (stripos((string) $key, 'mxpackages.') === 0 || self::mentionsOwnSetting($item, $depth)) {
+                if (self::isOwn((string) $key, $tail) || self::mentions($item, $tail, $depth)) {
                     return true;
                 }
             }
@@ -123,12 +133,29 @@ final class ManagerGuard
         if (!is_string($value)) {
             return false;
         }
-        if (stripos(trim($value), 'mxpackages.') === 0) {
-            return true;
+        foreach (explode(',', $value) as $item) {
+            if (self::isOwn($item, $tail)) {
+                return true;
+            }
         }
         $decoded = $depth < 3 && preg_match('/^\s*[\[{"]/', $value) ? json_decode($value, true) : null;
 
-        return $decoded !== null && self::mentionsOwnSetting($decoded, $depth + 1);
+        return $decoded !== null && self::mentions($decoded, $tail, $depth + 1);
+    }
+
+    /**
+     * Прочтёт ли база строку как имя пакета: сравнение в ней не различает регистр
+     * и диакритику и не видит управляющих символов.
+     */
+    private static function isOwn(string $value, string $tail): bool
+    {
+        $letters = array_map(static function (string $letter): string {
+            return "(?:{$letter}|[^\\x00-\\x7f])";
+        }, array_merge(str_split('mxpackages'), [$tail]));
+        $skip = '[^\\x21-\\x7e]*';
+
+        // Не UTF-8 — false: что прочтёт база, неизвестно, поэтому тоже отказ.
+        return preg_match('/^' . $skip . implode($skip, $letters) . '/iu', $value) !== 0;
     }
 
     /** Анонимные запросы в журнал не пишутся: иначе его наполнит любой посетитель. */

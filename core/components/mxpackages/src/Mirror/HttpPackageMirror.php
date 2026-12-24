@@ -103,4 +103,9 @@ final class HttpPackageMirror implements PackageMirrorInterface
     {
         return [];
     }
+
+    public function withdraw(string $archive, string $sha256): bool
+    {
+        return false;
+    }
 }

@@ -15,6 +15,13 @@
 пример конфига — [`docs/config.example.php`](core/components/mxpackages/docs/config.example.php),
 инструкция для агента — [`docs/agents.md`](core/components/mxpackages/docs/agents.md).
 
+## Важно при настройке
+
+- Провайдер или зеркало по `http` работает только с `allow_http => true` в конфиге.
+- `add` и `update` от провайдера требуют `--sha256`; сумму показывает план команды.
+- Зеркалу S3 нужны права `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` и `s3:ListBucket`.
+- После обновления с 1.0.x удалять пакет не раньше `opcache.revalidate_freq` или после перезагрузки PHP-FPM.
+
 ## Разработка
 
 ```bash
