@@ -6,6 +6,7 @@ namespace MxPackages\Modx;
 
 use MxPackages\Log\Logger;
 use MxPackages\Support\Files;
+use MxPackages\Support\Signature;
 
 /**
  * Низкоуровневые операции с transport-пакетами MODX: поставить готовый архив,
@@ -133,55 +134,141 @@ class Installer
      *                            архив с provider=0, а шифрованные пакеты modstore
      *                            берут ключ расшифровки у провайдера записи — без него
      *                            установка падает «Vehicle … failed to install».
+     * @param string $sha256      Ожидаемая сумма: сверяется копия, из которой ставим.
      * @return array{success: bool, message: string}
      */
-    public function installArchive(string $signature, string $archivePath, int $providerId = 0): array
+    public function installArchive(string $signature, string $archivePath, int $providerId = 0, string $sha256 = ''): array
     {
-        if (!is_readable($archivePath)) {
-            return ['success' => false, 'message' => "архив недоступен: {$archivePath}"];
+        try {
+            $this->placeArchive(Signature::assert($signature), $archivePath, $sha256);
+        } catch (\RuntimeException | \InvalidArgumentException $e) {
+            return $this->failed($signature, $e->getMessage());
         }
 
-        $target = $this->packagesPath() . $signature . '.transport.zip';
-        $same = is_readable($target) && hash_file('sha256', $target) === hash_file('sha256', $archivePath);
-        if (realpath($archivePath) !== realpath($target) && !@copy($archivePath, $target)) {
-            return ['success' => false, 'message' => "не удалось скопировать архив в {$target}"];
-        }
-
-        // Ядро разворачивает zip, только если каталога распаковки ещё нет, и
-        // дальше ставит из него. Переизданная под тем же именем сборка (rc)
-        // встала бы из устаревшей распаковки с рапортом об успехе. Архив
-        // изменился — сносим распаковку, ядро развернёт новую.
-        if (!$same) {
-            Files::removeTree($this->packagesPath() . $signature);
-        }
-
-        if (!$this->modx->getObject('transport.modTransportPackage', ['signature' => $signature])) {
+        $criteria = ['signature' => $signature];
+        if (!$this->modx->getObject('transport.modTransportPackage', $criteria)) {
             $scan = $this->modx->runProcessor('workspace/packages/scanlocal');
             if ($scan->isError()) {
-                return ['success' => false, 'message' => 'scanlocal: ' . $scan->getMessage()];
-            }
-            if (!$this->modx->getObject('transport.modTransportPackage', ['signature' => $signature])) {
-                return ['success' => false, 'message' => "scanlocal не зарегистрировал {$signature}"];
+                return $this->failed($signature, 'scanlocal: ' . $scan->getMessage());
             }
         }
-
-        $package = $this->modx->getObject('transport.modTransportPackage', ['signature' => $signature]);
-        if ($providerId > 0 && (int) $package->get('provider') !== $providerId) {
+        $package = $this->modx->getObject('transport.modTransportPackage', $criteria);
+        if (!$package) {
+            return $this->failed($signature, "scanlocal не зарегистрировал {$signature}");
+        }
+        $package->set('source', Signature::archive($signature));
+        if ($providerId > 0) {
             $package->set('provider', $providerId);
-            $package->save();
+        }
+        $package->save();
+
+        $missing = $this->missingDependencies($package);
+        if ($missing !== '') {
+            return $this->failed($signature, "не хватает зависимостей: {$missing}. Добавьте их в реестр командой add и повторите");
         }
 
-        $res = $this->modx->runProcessor('workspace/packages/install', ['signature' => $signature]);
+        $journal = [];
+        $target = $this->modx->setLogTarget(['target' => 'ARRAY_EXTENDED', 'options' => ['var' => &$journal]]);
+        try {
+            $res = $this->modx->runProcessor('workspace/packages/install', $criteria);
+        } finally {
+            $this->modx->setLogTarget($target);
+        }
+        $warnings = $this->replayErrors($journal);
         if ($res->isError()) {
-            $message = $res->getMessage() ?: 'установка не удалась';
-            $this->logger->error("Не удалось установить {$signature}: {$message}");
-
-            return ['success' => false, 'message' => $message];
+            return $this->failed($signature, ($res->getMessage() ?: 'установка не удалась') . $warnings);
         }
 
         $this->logger->info("Установлен {$signature}");
 
-        return ['success' => true, 'message' => "{$signature} установлен" . $this->runAfterInstall($signature)];
+        return ['success' => true, 'message' => "{$signature} установлен{$warnings}" . $this->runAfterInstall($signature)];
+    }
+
+    /**
+     * Положить архив в core/packages/ и убрать прежнюю распаковку.
+     *
+     * Сверяется именно копия: источник мог смениться между проверкой и копированием.
+     * Распаковка удаляется всегда: ядро разворачивает zip, только если каталога
+     * ещё нет, и иначе поставило бы то, что в нём лежит.
+     */
+    private function placeArchive(string $signature, string $archivePath, string $sha256): void
+    {
+        if (!is_readable($archivePath)) {
+            throw new \RuntimeException("архив недоступен: {$archivePath}");
+        }
+        $target = $this->packagesPath() . Signature::archive($signature);
+        $copy = Files::copyBeside($archivePath, $target);
+        if ($copy === null) {
+            throw new \RuntimeException("не удалось скопировать архив в {$this->packagesPath()}");
+        }
+        if ($sha256 !== '' && !hash_equals($sha256, (string) hash_file('sha256', $copy))) {
+            @unlink($copy);
+            throw new \RuntimeException("sha256 архива {$signature} не совпал с ожидаемым — не ставлю");
+        }
+
+        $unpacked = $this->packagesPath() . $signature;
+        Files::removeTree($unpacked, $this->packagesPath());
+        clearstatcache();
+        if (file_exists($unpacked) || is_link($unpacked)) {
+            @unlink($copy);
+            throw new \RuntimeException("не удалось удалить прежнюю распаковку {$unpacked} — проверьте права");
+        }
+        if (!@rename($copy, $target)) {
+            @unlink($copy);
+            throw new \RuntimeException("не удалось записать {$target}");
+        }
+    }
+
+    /**
+     * Неудовлетворённые зависимости строкой. Проверяются до установки: ядро иначе
+     * само скачивает их у провайдера, мимо реестра и зеркала.
+     */
+    private function missingDependencies($package): string
+    {
+        if (!$package->getTransport()) {
+            return ''; // битый архив — об этом скажет процессор установки
+        }
+        $attributes = $package->get('attributes');
+        $requires = is_array($attributes) && isset($attributes['requires']) && is_array($attributes['requires'])
+            ? $attributes['requires']
+            : [];
+        $missing = [];
+        foreach ($package->checkDependencies($requires) as $name => $constraint) {
+            $missing[] = "{$name} {$constraint}";
+        }
+
+        return implode(', ', $missing);
+    }
+
+    /**
+     * Ошибки, которые MODX записал за время установки: вернуть в журнал и показать.
+     *
+     * @param array<int, array<string, mixed>> $journal
+     */
+    private function replayErrors(array $journal): string
+    {
+        $errors = [];
+        foreach ($journal as $record) {
+            if (($record['level'] ?? '') === 'ERROR') {
+                $errors[] = trim(strip_tags((string) ($record['msg'] ?? '')));
+            }
+        }
+        foreach ($errors as $error) {
+            $this->logger->error($error);
+        }
+
+        return $errors === [] ? '' : '; ⚠️ ошибок в журнале MODX за установку: ' . count($errors)
+            . ' (' . implode(' | ', array_slice(array_unique($errors), 0, 3)) . ')';
+    }
+
+    /**
+     * @return array{success: bool, message: string}
+     */
+    private function failed(string $signature, string $message): array
+    {
+        $this->logger->error("Не удалось установить {$signature}: {$message}");
+
+        return ['success' => false, 'message' => $message];
     }
 
     /**

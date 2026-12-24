@@ -49,7 +49,7 @@ final class Sandbox
             $this->lock,
             $this->installer,
             $this->mirror,
-            $providers ?: new ProviderClient($this->modx, new Logger($this->modx), new Downloader())
+            $providers ?: new ProviderClient($this->modx, new Logger($this->modx), new Downloader(30, true))
         );
     }
 

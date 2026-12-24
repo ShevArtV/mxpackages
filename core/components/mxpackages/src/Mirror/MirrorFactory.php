@@ -21,9 +21,16 @@ final class MirrorFactory
      * @param string $cachePath Каталог по умолчанию, он же кэш для S3 и HTTP.
      * @param string $httpAuth  `логин:пароль` для HTTP-зеркала.
      * @param string $awsCli    Исполняемый файл aws-cli.
+     * @param Downloader|null $downloader Чем качать с HTTP-зеркала; null — только https.
+     * @throws \InvalidArgumentException Адрес не годится.
      */
-    public static function create(string $value, string $cachePath, string $httpAuth = '', string $awsCli = 'aws'): PackageMirrorInterface
-    {
+    public static function create(
+        string $value,
+        string $cachePath,
+        string $httpAuth = '',
+        string $awsCli = 'aws',
+        ?Downloader $downloader = null
+    ): PackageMirrorInterface {
         $value = trim($value);
         $cache = new LocalPackageMirror(rtrim($cachePath, '/') . '/');
 
@@ -36,7 +43,15 @@ final class MirrorFactory
         }
 
         if (preg_match('#^https?://#i', $value)) {
-            return new HttpPackageMirror($value, $cache, new Downloader(), $httpAuth);
+            $downloader = $downloader ?? new Downloader();
+            if (preg_match('#^[^/]*//[^/]*@#', $value)) {
+                throw new \InvalidArgumentException('логин и пароль зеркала указываются в http_auth, а не в адресе');
+            }
+            if (($refusal = $downloader->refusal($value)) !== null) {
+                throw new \InvalidArgumentException('зеркало: ' . $refusal);
+            }
+
+            return new HttpPackageMirror($value, $cache, $downloader, $httpAuth);
         }
 
         return new LocalPackageMirror($value);

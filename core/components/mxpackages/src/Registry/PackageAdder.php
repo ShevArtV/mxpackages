@@ -6,6 +6,8 @@ namespace MxPackages\Registry;
 
 use MxPackages\Modx\Installer;
 use MxPackages\Modx\ProviderClient;
+use MxPackages\Support\Signature;
+use MxPackages\Support\TempDir;
 
 /**
  * Ввести пакет в реестр или поднять его версию (`add`, `update`).
@@ -16,22 +18,31 @@ class PackageAdder
     /** @var Workspace */
     private $ws;
 
-    public function __construct(Workspace $ws)
+    /** @var bool */
+    private $confirmSum;
+
+    /**
+     * @param bool $confirmSum Ставить от провайдера только с подтверждённой суммой (`--sha256`).
+     */
+    public function __construct(Workspace $ws, bool $confirmSum = true)
     {
         $this->ws = $ws;
+        $this->confirmSum = $confirmSum;
     }
 
     /**
-     * Получить архив, поставить, положить в зеркало, записать в реестр.
+     * Получить архив, сверить, положить в зеркало, поставить, записать в реестр.
      *
      * ⚠️ Без $apply метод доходит до «известно, что именно встанет» и
      * останавливается, не трогая ни сайт, ни зеркало, ни реестр. Провайдера
      * сухой прогон всё же спрашивает и архив скачивает во временный каталог —
-     * иначе версию не назвать.
+     * иначе версию и сумму не назвать.
      *
-     * @param string|null $origin  Имя провайдера | file; null — взять из реестра.
-     * @param string|null $version Нужная версия; null — самая свежая у провайдера.
-     * @param string|null $file    Путь к архиву для origin=file.
+     * @param string|null $origin     Имя провайдера | file; null — взять из реестра.
+     * @param string|null $version    Нужная версия; null — самая свежая у провайдера.
+     * @param string|null $file       Путь к архиву для origin=file.
+     * @param string|null $sha256     Ожидаемая сумма архива.
+     * @param string|null $identifier Идентификатор пакета, если он не равен имени.
      * @return array{success: bool, message: string, version: string|null}
      */
     public function add(
@@ -40,90 +51,50 @@ class PackageAdder
         ?string $version = null,
         ?string $file = null,
         bool $apply = false,
-        bool $force = false
+        bool $force = false,
+        ?string $sha256 = null,
+        ?string $identifier = null
     ): array {
-        $lock = $this->ws->lock()->read();
-        $previousKey = LockFile::keyOf($lock, $name);
-        $previous = $previousKey !== null ? $lock[$previousKey] : [];
-        $origin = $origin ?: ($previous['origin'] ?? null);
-
-        if ($origin === null) {
-            return self::fail('не задан источник: --source=<имя провайдера>|file');
-        }
-
-        if ($origin === ProviderClient::ORIGIN_FILE) {
-            if (!$file) {
-                return self::fail('для --source=file нужен --file=<путь к transport.zip>');
+        $temporary = new TempDir();
+        try {
+            Signature::assertName($name);
+            if ($sha256 !== null && !preg_match('/^[0-9a-f]{64}\z/i', $sha256)) {
+                return self::fail('--sha256 — это 64 шестнадцатеричных знака');
             }
-            if (!is_readable($file)) {
-                return self::fail("архив недоступен: {$file}");
+            $lock = $this->ws->lock()->read();
+            $previousKey = LockFile::keyOf($lock, $name);
+            $previous = $previousKey !== null ? $lock[$previousKey] : [];
+            $origin = $origin ?: ($previous['origin'] ?? null);
+            if ($origin === null) {
+                return self::fail('не задан источник: --source=<имя провайдера>|file');
             }
-            $signature = basename($file, '.transport.zip');
-            $source = $file;
-        } else {
-            $fetched = $this->ws->providers()->fetch($name, $version, $origin, sys_get_temp_dir());
-            if (!$fetched) {
-                $wanted = $version ? " версии {$version}" : '';
 
-                return self::fail("провайдер {$origin} не отдал пакет {$name}{$wanted}");
+            // Идентификатор известного пакета берётся из реестра: сменить его обновлением нельзя.
+            $known = !empty($previous['signature']) ? Signature::identifier((string) $previous['signature']) : null;
+            if ($known !== null && $identifier !== null && strcasecmp($known, $identifier) !== 0) {
+                return self::fail("в реестре пакет {$name} — это {$known}, а не {$identifier}");
             }
-            $signature = $fetched['signature'];
-            $source = $fetched['path'];
+            $expected = $known ?? $identifier ?? $name;
+
+            $candidate = $this->obtain($name, $origin, $version, $file, $expected, $temporary);
+            $refusal = $this->refusal($candidate, $previous, $sha256, $force);
+            if ($refusal === null && $apply && $sha256 === null && $this->confirmSum && $origin !== ProviderClient::ORIGIN_FILE) {
+                $refusal = "подтвердите архив {$candidate['signature']} с {$candidate['location']}: сверьте сумму и повторите с --sha256={$candidate['sha256']}";
+            }
+            if ($refusal !== null) {
+                return self::fail($refusal);
+            }
+
+            if (!$apply) {
+                return self::plan($candidate, $previous, $origin);
+            }
+
+            return $this->install($name, $candidate, $lock, $previousKey, $origin, $force);
+        } catch (\InvalidArgumentException | \RuntimeException $e) {
+            return self::fail($e->getMessage());
+        } finally {
+            $temporary->remove();
         }
-
-        $newVersion = Installer::versionFromSignature($signature);
-        $archive = $signature . '.transport.zip';
-
-        if (!$apply) {
-            $was = !empty($previous['signature'])
-                ? " (сейчас в реестре: {$previous['signature']})"
-                : ' (в реестре пакета нет)';
-
-            return [
-                'success' => true,
-                'message' => "будет установлен {$signature} из {$origin}{$was}; архив уедет в зеркало, реестр обновится",
-                'version' => $newVersion,
-            ];
-        }
-
-        $installed = $this->ws->installer()->installArchive($signature, $source, $this->ws->providers()->idOf((string) $origin));
-        if (!$installed['success']) {
-            return self::fail($installed['message']);
-        }
-
-        $stored = $this->ws->installer()->packagesPath() . $archive;
-        $published = $this->ws->putToMirror($stored, $archive, $force);
-        if (!$published['success']) {
-            return [
-                'success' => false,
-                'message' => "пакет установлен, но в зеркало не попал: {$published['message']}."
-                    . ' Реестр не обновлён — иначе он ссылался бы на архив, которого нет ни у кого, кроме этой машины',
-                'version' => $newVersion,
-            ];
-        }
-        if (!empty($previous['archive']) && $previous['archive'] !== $archive) {
-            $this->ws->dropFromMirror((string) $previous['archive']);
-        }
-
-        // Имя из БД: провайдер и имя файла могут отличаться регистром от package_name.
-        $package = $this->ws->modx()->getObject('transport.modTransportPackage', ['signature' => $signature]);
-        $actualName = $package ? (string) $package->get('package_name') : $name;
-        if ($previousKey !== null && $previousKey !== $actualName) {
-            unset($lock[$previousKey]);
-        }
-
-        $lock[$actualName] = [
-            'version' => $newVersion,
-            'signature' => $signature,
-            'origin' => $origin,
-            'archive' => $archive,
-            'sha256' => hash_file('sha256', $stored),
-            'size' => filesize($stored),
-            'requires' => $package ? InstalledState::requiresOf($package) : ($previous['requires'] ?? []),
-        ];
-        $this->ws->lock()->write(LockFile::sortByDependencies($lock));
-
-        return ['success' => true, 'message' => "{$actualName} {$newVersion} установлен и записан в реестр", 'version' => $newVersion];
     }
 
     /**
@@ -140,9 +111,11 @@ class PackageAdder
                 $rows[] = $row + ['available' => 'не проверяется (origin=file)'];
                 continue;
             }
-            $found = $this->ws->providers()->find((string) $name, null, (string) $entry['origin']);
+            $providers = $this->ws->providers();
+            $identifier = Signature::identifier((string) $entry['signature']);
+            $found = $providers->find((string) $name, null, (string) $entry['origin'], $identifier);
             if (!$found) {
-                $rows[] = $row + ['available' => 'провайдер не ответил'];
+                $rows[] = $row + ['available' => 'не проверено: ' . $providers->lastError()];
                 continue;
             }
             if (version_compare($found['version'], (string) $entry['version'], '>')) {
@@ -151,6 +124,153 @@ class PackageAdder
         }
 
         return $rows;
+    }
+
+    /**
+     * Архив во временном каталоге: дальше работаем только с этой копией.
+     *
+     * @return array{signature: string, version: string, path: string, location: string, sha256: string}
+     */
+    private function obtain(
+        string $name,
+        string $origin,
+        ?string $version,
+        ?string $file,
+        string $expected,
+        TempDir $temporary
+    ): array {
+        if ($origin === ProviderClient::ORIGIN_FILE) {
+            if (!$file) {
+                throw new \RuntimeException('для --source=file нужен --file=<путь к transport.zip>');
+            }
+            $signature = Signature::fromArchive(basename($file));
+            $path = $temporary->path(Signature::archive($signature));
+            if (!is_file($file) || !@copy($file, $path)) {
+                throw new \RuntimeException("архив недоступен: {$file}");
+            }
+            $found = [
+                'signature' => $signature,
+                'version' => Installer::versionFromSignature($signature),
+                'path' => $path,
+                'location' => $file,
+            ];
+        } else {
+            $providers = $this->ws->providers();
+            $found = $providers->fetch($name, $version, $origin, $temporary->path(), $expected);
+            if (!$found) {
+                throw new \RuntimeException($providers->lastError());
+            }
+        }
+
+        $actual = Signature::identifier($found['signature']);
+        if (strcasecmp($actual, $expected) !== 0) {
+            throw new \RuntimeException("архив {$found['signature']} — это пакет {$actual}, а не {$expected}");
+        }
+        if ($version !== null && $found['version'] !== $version) {
+            throw new \RuntimeException("в архиве версия {$found['version']}, а запрошена {$version}");
+        }
+
+        return $found + ['sha256' => (string) hash_file('sha256', $found['path'])];
+    }
+
+    /**
+     * Почему этот архив ставить нельзя; null — можно.
+     *
+     * @param array<string, string> $candidate
+     * @param array<string, mixed>  $previous Прежняя запись реестра.
+     */
+    private function refusal(array $candidate, array $previous, ?string $sha256, bool $force): ?string
+    {
+        if ($sha256 !== null && !hash_equals(strtolower($sha256), $candidate['sha256'])) {
+            return "сумма архива {$candidate['signature']} — {$candidate['sha256']}, а ожидалась {$sha256}";
+        }
+        $recorded = (string) ($previous['sha256'] ?? '');
+        if (!$force && $recorded !== '' && ($previous['signature'] ?? '') === $candidate['signature']
+            && $recorded !== $candidate['sha256']) {
+            return "{$candidate['signature']} уже в реестре с другой суммой ({$recorded}, у этого архива {$candidate['sha256']})."
+                . ' Если сборка переиздана намеренно, повторите с --force';
+        }
+
+        return null;
+    }
+
+    /**
+     * Зеркало раньше установки, реестр последним: сбой на любом шаге не оставляет
+     * ни реестра без архива, ни установленного пакета, которого нет в зеркале.
+     *
+     * @param array<string, string>               $candidate
+     * @param array<string, array<string, mixed>> $lock
+     * @return array{success: bool, message: string, version: string|null}
+     */
+    private function install(
+        string $name,
+        array $candidate,
+        array $lock,
+        ?string $previousKey,
+        string $origin,
+        bool $force
+    ): array {
+        $signature = $candidate['signature'];
+        $archive = Signature::archive($signature);
+        $published = $this->ws->putToMirror($candidate['path'], $archive, $force);
+        if (!$published['success']) {
+            return self::fail("архив не попал в зеркало: {$published['message']}. Пакет не ставился, реестр не менялся");
+        }
+
+        $installed = $this->ws->installer()->installArchive(
+            $signature,
+            $candidate['path'],
+            $this->ws->providers()->idOf($origin),
+            $candidate['sha256']
+        );
+        if (!$installed['success']) {
+            return self::fail($installed['message'] . '. Реестр не менялся');
+        }
+
+        // Имя из БД: провайдер и имя файла могут отличаться регистром от package_name.
+        $package = $this->ws->modx()->getObject('transport.modTransportPackage', ['signature' => $signature]);
+        $actualName = $package ? (string) $package->get('package_name') : $name;
+        $requires = $previousKey !== null ? ($lock[$previousKey]['requires'] ?? []) : [];
+        if ($previousKey !== null && $previousKey !== $actualName) {
+            unset($lock[$previousKey]);
+        }
+        $lock[$actualName] = [
+            'version' => $candidate['version'],
+            'signature' => $signature,
+            'origin' => $origin,
+            'archive' => $archive,
+            'sha256' => $candidate['sha256'],
+            'size' => filesize($candidate['path']),
+            'requires' => $package ? InstalledState::requiresOf($package) : $requires,
+        ];
+        $this->ws->lock()->write(LockFile::sortByDependencies($lock));
+
+        return [
+            'success' => true,
+            'message' => "{$actualName}: {$installed['message']}, записан в реестр",
+            'version' => $candidate['version'],
+        ];
+    }
+
+    /**
+     * @param array<string, string> $candidate
+     * @param array<string, mixed>  $previous
+     * @return array{success: bool, message: string, version: string|null}
+     */
+    private static function plan(array $candidate, array $previous, string $origin): array
+    {
+        $was = !empty($previous['signature'])
+            ? " (сейчас в реестре: {$previous['signature']})"
+            : ' (в реестре пакета нет)';
+
+        return [
+            'success' => true,
+            'message' => "будет установлен {$candidate['signature']} из {$origin}{$was}; архив уедет в зеркало, реестр обновится\n"
+                . "  адрес:  {$candidate['location']}\n"
+                . "  sha256: {$candidate['sha256']}\n"
+                . "  установка: --version={$candidate['version']} --sha256={$candidate['sha256']} --apply",
+            'version' => $candidate['version'],
+        ];
     }
 
     /**

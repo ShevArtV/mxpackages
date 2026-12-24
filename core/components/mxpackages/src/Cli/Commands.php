@@ -124,7 +124,7 @@ final class Commands
 
     private function add(string $command): int
     {
-        $adder = new PackageAdder($this->ws);
+        $adder = new PackageAdder($this->ws, $this->config->confirmSha256());
         if ($command === 'update' && $this->args->flag('check')) {
             $this->out->table($adder->checkUpdates(), ['package' => 'пакет', 'current' => 'в реестре', 'available' => 'у провайдера']);
 
@@ -136,7 +136,16 @@ final class Commands
 
         $file = $this->args->value('file');
         $source = $this->args->value('source') ?? ($file !== null ? ProviderClient::ORIGIN_FILE : null);
-        $result = $adder->add((string) $this->target(), $source, $this->args->value('version'), $file, $this->apply(), $this->args->flag('force'));
+        $result = $adder->add(
+            (string) $this->target(),
+            $source,
+            $this->args->value('version'),
+            $file,
+            $this->apply(),
+            $this->args->flag('force'),
+            $this->args->value('sha256'),
+            $this->args->value('id')
+        );
         if ($result['success'] && $this->apply()) {
             $this->out->line('Не забудь закоммитить реестр.');
         }

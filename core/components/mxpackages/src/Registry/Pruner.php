@@ -58,7 +58,7 @@ class Pruner
                 $unpacked = $dir . $item['signature'];
                 if ($apply) {
                     @unlink($item['path']);
-                    $size += Files::removeTree($unpacked);
+                    $size += Files::removeTree($unpacked, $dir);
                 } else {
                     $size += Files::dirSize($unpacked);
                 }

@@ -5,19 +5,31 @@ declare(strict_types=1);
 namespace MxPackages\Http;
 
 /**
- * Скачивание файла по HTTP(S) с проверкой кода ответа.
+ * Запросы по HTTPS: файл на диск или короткий ответ в память.
  *
- * Код ответа проверяется обязательно: страница ошибки 401/404 — тоже «непустой
- * ответ», и без проверки она легла бы на диск под именем архива.
+ * Сертификат сервера проверяется всегда. Обычный http разрешается только явно
+ * (`allow_http` в конфиге). Код ответа проверяется обязательно: страница ошибки
+ * 401/404 — тоже «непустой ответ», и без проверки она легла бы под именем архива.
  */
 final class Downloader
 {
-    /** @var int Секунд на один файл. */
+    public const MAX_BYTES = 268435456; // 256 МБ
+    private const MAX_RESPONSE = 16777216; // ответ в память
+
+    /** @var int Секунд на один запрос. */
     private $timeout;
 
-    public function __construct(int $timeout = 180)
+    /** @var bool */
+    private $allowHttp;
+
+    /** @var int */
+    private $maxBytes;
+
+    public function __construct(int $timeout = 180, bool $allowHttp = false, int $maxBytes = self::MAX_BYTES)
     {
         $this->timeout = $timeout;
+        $this->allowHttp = $allowHttp;
+        $this->maxBytes = $maxBytes;
     }
 
     /**
@@ -31,84 +43,117 @@ final class Downloader
             return "не удалось создать каталог {$dir}";
         }
 
-        $temporary = $target . '.part';
-        $error = function_exists('curl_init')
-            ? $this->viaCurl($url, $temporary, $auth)
-            : $this->viaStream($url, $temporary, $auth);
-
-        if ($error === null && (!is_file($temporary) || filesize($temporary) === 0)) {
-            $error = 'пустой ответ';
-        }
-        if ($error !== null) {
-            @unlink($temporary);
-
-            return $error;
-        }
-
-        return @rename($temporary, $target) ? null : "не удалось записать {$target}";
-    }
-
-    private function viaCurl(string $url, string $temporary, string $auth): ?string
-    {
-        $handle = @fopen($temporary, 'wb');
+        $temporary = $dir . '/.mxp-' . bin2hex(random_bytes(8)) . '.tmp';
+        $handle = @fopen($temporary, 'xb');
         if ($handle === false) {
             return "не удалось открыть на запись {$temporary}";
         }
-
-        $ch = curl_init($url);
-        curl_setopt($ch, CURLOPT_FILE, $handle);
-        curl_setopt($ch, CURLOPT_TIMEOUT, $this->timeout);
-        curl_setopt($ch, CURLOPT_FAILONERROR, false);
-        if (!ini_get('open_basedir')) {
-            curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+        $error = $this->request($url, $auth, $this->maxBytes, static function (string $chunk) use ($handle): int {
+            return (int) @fwrite($handle, $chunk);
+        });
+        if (!fclose($handle) && $error === null) {
+            $error = "не удалось записать {$temporary}";
         }
+        clearstatcache(true, $temporary);
+        if ($error === null && !filesize($temporary)) {
+            $error = 'пустой ответ';
+        }
+        if ($error === null && !@rename($temporary, $target)) {
+            $error = "не удалось записать {$target}";
+        }
+        if ($error !== null) {
+            @unlink($temporary);
+        }
+
+        return $error;
+    }
+
+    /**
+     * @return array{body: string, error: string|null}
+     */
+    public function get(string $url): array
+    {
+        $body = '';
+        $limit = min($this->maxBytes, self::MAX_RESPONSE);
+        $error = $this->request($url, '', $limit, static function (string $chunk) use (&$body): int {
+            $body .= $chunk;
+
+            return strlen($chunk);
+        });
+
+        return ['body' => $error === null ? $body : '', 'error' => $error];
+    }
+
+    /** Адрес для вывода: без логина, пароля и параметров — в них бывают ключи. */
+    public static function safeUrl(string $url): string
+    {
+        $url = (string) preg_replace('/[?#].*$/s', '', $url);
+
+        return (string) preg_replace('#^([a-z][a-z0-9+.\-]*://)[^/]*@#i', '$1', $url);
+    }
+
+    /** Почему адрес не годится для запроса; null — годится. */
+    public function refusal(string $url): ?string
+    {
+        if (preg_match('#^https://[^/]#i', $url)) {
+            return null;
+        }
+        if (preg_match('#^http://[^/]#i', $url)) {
+            return $this->allowHttp
+                ? null
+                : 'адрес без шифрования (' . self::safeUrl($url) . '): нужен https либо allow_http => true в конфиге';
+        }
+
+        return 'адрес должен начинаться с https://';
+    }
+
+    private function request(string $url, string $auth, int $limit, callable $sink): ?string
+    {
+        if (!function_exists('curl_init')) {
+            return 'нет расширения PHP curl — установите его (php-curl)';
+        }
+        if (($refusal = $this->refusal($url)) !== null) {
+            return $refusal;
+        }
+
+        $received = 0;
+        $tooBig = false;
+        $protocols = $this->allowHttp ? CURLPROTO_HTTPS | CURLPROTO_HTTP : CURLPROTO_HTTPS;
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_PROTOCOLS => $protocols,
+            CURLOPT_REDIR_PROTOCOLS => $protocols,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_MAXREDIRS => 5,
+            CURLOPT_CONNECTTIMEOUT => 15,
+            CURLOPT_TIMEOUT => $this->timeout,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
+            CURLOPT_WRITEFUNCTION => static function ($ch, string $chunk) use ($sink, $limit, &$received, &$tooBig): int {
+                $received += strlen($chunk);
+                if ($received > $limit) {
+                    $tooBig = true;
+
+                    return 0; // curl прерывает передачу
+                }
+
+                return $sink($chunk);
+            },
+        ]);
         if ($auth !== '') {
             curl_setopt($ch, CURLOPT_HTTPAUTH, CURLAUTH_BASIC);
             curl_setopt($ch, CURLOPT_USERPWD, $auth);
         }
 
         $ok = curl_exec($ch);
-        $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        $curlError = curl_error($ch);
-        curl_close($ch);
-        fclose($handle);
-
+        if ($tooBig) {
+            return "ответ больше допустимого ({$limit} байт), предел — max_download_bytes в конфиге";
+        }
         if ($ok === false) {
-            return 'ошибка соединения: ' . $curlError;
+            return 'ошибка соединения: ' . curl_error($ch);
         }
 
-        return self::codeError($code);
-    }
-
-    private function viaStream(string $url, string $temporary, string $auth): ?string
-    {
-        if (!ini_get('allow_url_fopen')) {
-            return 'нет ни curl, ни allow_url_fopen — скачать нечем';
-        }
-
-        $headers = $auth !== '' ? 'Authorization: Basic ' . base64_encode($auth) . "\r\n" : '';
-        $context = stream_context_create(['http' => [
-            'timeout' => $this->timeout,
-            'ignore_errors' => true,
-            'header' => $headers,
-        ]]);
-
-        $body = @file_get_contents($url, false, $context);
-        if ($body === false) {
-            return 'ошибка соединения';
-        }
-
-        $code = 0;
-        foreach ($http_response_header ?? [] as $line) {
-            if (preg_match('#^HTTP/\S+\s+(\d{3})#', $line, $m)) {
-                $code = (int) $m[1]; // после редиректов остаётся последний статус
-            }
-        }
-        if (($error = self::codeError($code)) !== null) {
-            return $error;
-        }
-
-        return file_put_contents($temporary, $body) === false ? "не удалось записать {$temporary}" : null;
+        return self::codeError((int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE));
     }
 
     private static function codeError(int $code): ?string

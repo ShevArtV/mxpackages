@@ -67,7 +67,7 @@ class LockInstaller
                     continue;
                 }
 
-                $installResult = $installer->installArchive((string) $entry['signature'], $archive['path'], $this->ws->providers()->idOf((string) ($entry['origin'] ?? '')));
+                $installResult = $installer->installArchive((string) $entry['signature'], $archive['path'], $this->ws->providers()->idOf((string) ($entry['origin'] ?? '')), (string) $entry['sha256']);
                 if (!$installResult['success']) {
                     $failures[$name] = $installResult['message'];
                     continue;
@@ -114,6 +114,6 @@ class LockInstaller
             return ['success' => false, 'message' => $archive['error']];
         }
 
-        return $this->ws->installer()->installArchive((string) $entry['signature'], $archive['path'], $this->ws->providers()->idOf((string) ($entry['origin'] ?? '')));
+        return $this->ws->installer()->installArchive((string) $entry['signature'], $archive['path'], $this->ws->providers()->idOf((string) ($entry['origin'] ?? '')), (string) $entry['sha256']);
     }
 }

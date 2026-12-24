@@ -57,14 +57,14 @@ final class DownloaderTest extends TestCase
     {
         $target = $this->dir . '/a.transport.zip';
 
-        self::assertNull((new Downloader())->download(self::$base . '/pkg/a.transport.zip', $target, 'user:secret'));
+        self::assertNull((new Downloader(30, true))->download(self::$base . '/pkg/a.transport.zip', $target, 'user:secret'));
         self::assertSame('архив a.transport.zip', file_get_contents($target));
     }
 
     public function testUnauthorizedIsAnErrorAndLeavesNoFile(): void
     {
         $target = $this->dir . '/a.transport.zip';
-        $error = (new Downloader())->download(self::$base . '/pkg/a.transport.zip', $target, 'user:wrong');
+        $error = (new Downloader(30, true))->download(self::$base . '/pkg/a.transport.zip', $target, 'user:wrong');
 
         self::assertNotNull($error);
         self::assertStringContainsString('401', $error);
@@ -74,7 +74,7 @@ final class DownloaderTest extends TestCase
 
     public function testNotFoundAndEmptyAreErrors(): void
     {
-        $downloader = new Downloader();
+        $downloader = new Downloader(30, true);
 
         self::assertStringContainsString('404', (string) $downloader->download(self::$base . '/open/x', $this->dir . '/x'));
         self::assertNotNull($downloader->download(self::$base . '/open/empty.transport.zip', $this->dir . '/e'));
@@ -82,7 +82,7 @@ final class DownloaderTest extends TestCase
 
     public function testMirrorFetchesIntoCacheAndReusesIt(): void
     {
-        $mirror = new HttpPackageMirror(self::$base . '/pkg', new LocalPackageMirror($this->dir), new Downloader(), 'user:secret');
+        $mirror = new HttpPackageMirror(self::$base . '/pkg', new LocalPackageMirror($this->dir), new Downloader(30, true), 'user:secret');
         $sha = hash('sha256', 'архив b.transport.zip');
 
         $path = $mirror->fetch('b.transport.zip', $sha);
@@ -94,7 +94,7 @@ final class DownloaderTest extends TestCase
 
     public function testMirrorReportsAuthFailure(): void
     {
-        $mirror = new HttpPackageMirror(self::$base . '/pkg/', new LocalPackageMirror($this->dir), new Downloader());
+        $mirror = new HttpPackageMirror(self::$base . '/pkg/', new LocalPackageMirror($this->dir), new Downloader(30, true));
 
         self::assertNull($mirror->fetch('b.transport.zip', ''));
         self::assertStringContainsString('401', $mirror->lastError());

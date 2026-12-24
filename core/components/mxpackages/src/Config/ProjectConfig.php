@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace MxPackages\Config;
 
+use MxPackages\Http\Downloader;
+
 /**
  * Настройки проекта: где лежит реестр, откуда брать архивы, что делать после установки.
  *
@@ -49,6 +51,15 @@ final class ProjectConfig
     /** @var int */
     private $userId;
 
+    /** @var bool */
+    private $allowHttp;
+
+    /** @var bool */
+    private $confirmSha256;
+
+    /** @var int */
+    private $maxDownloadBytes;
+
     /**
      * @param array<string, mixed> $data
      */
@@ -72,6 +83,10 @@ final class ProjectConfig
         $this->httpAuth = (string) ($data['http_auth'] ?? '');
         $this->awsCli = (string) (($data['aws_cli'] ?? '') ?: 'aws');
         $this->userId = (int) (($data['user'] ?? 0) ?: 1);
+
+        $this->allowHttp = ($data['allow_http'] ?? false) === true;
+        $this->confirmSha256 = ($data['confirm_sha256'] ?? true) !== false;
+        $this->maxDownloadBytes = (int) (($data['max_download_bytes'] ?? 0) ?: Downloader::MAX_BYTES);
 
         $mirror = (string) ($data['mirror'] ?? '');
         $this->mirror = preg_match('#^(s3|https?)://#i', $mirror) ? $mirror : (string) ($path($mirror) ?? '');
@@ -152,6 +167,24 @@ final class ProjectConfig
     public function afterInstall(): array
     {
         return $this->afterInstall;
+    }
+
+    /** Разрешить адреса http:// (зеркало во внутренней сети); по умолчанию только https. */
+    public function allowHttp(): bool
+    {
+        return $this->allowHttp;
+    }
+
+    /** Требовать `--sha256` при установке пакета от провайдера (`add`, `update`). */
+    public function confirmSha256(): bool
+    {
+        return $this->confirmSha256;
+    }
+
+    /** Предел размера одного скачиваемого архива. */
+    public function maxDownloadBytes(): int
+    {
+        return $this->maxDownloadBytes;
     }
 
     /** Пользователь для процессоров `workspace/packages/*`: им нужно право `packages`. */

@@ -30,6 +30,9 @@ final class FakeInstaller extends Installer
         $this->versions = $versions;
     }
 
+    /** @var array<string, string> signature => сумма, переданная в installArchive */
+    public $sums = [];
+
     /** @var array<string, int> signature => provider id, переданный в installArchive */
     public $providers = [];
 
@@ -38,8 +41,9 @@ final class FakeInstaller extends Installer
         return $this->versions[strtolower($packageName)] ?? null;
     }
 
-    public function installArchive(string $signature, string $archivePath, int $providerId = 0): array
+    public function installArchive(string $signature, string $archivePath, int $providerId = 0, string $sha256 = ''): array
     {
+        $this->sums[$signature] = $sha256;
         $this->providers[$signature] = $providerId;
         if ($this->failWhen !== null && ($error = ($this->failWhen)($signature, $this)) !== null) {
             return ['success' => false, 'message' => $error];

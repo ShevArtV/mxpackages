@@ -19,14 +19,15 @@ final class WorkspaceFactory
     public static function create(\modX $modx, ProjectConfig $config): Workspace
     {
         $logger = new Logger($modx);
+        $downloader = new Downloader(180, $config->allowHttp(), $config->maxDownloadBytes());
         $cachePath = $config->cachePath() ?? $modx->getOption('core_path') . 'packages-mirror/';
 
         return new Workspace(
             $modx,
             new LockFile($config->lockPath()),
             new Installer($modx, $logger, $config->afterInstall()),
-            MirrorFactory::create($config->mirror(), $cachePath, $config->httpAuth(), $config->awsCli()),
-            new ProviderClient($modx, $logger, new Downloader())
+            MirrorFactory::create($config->mirror(), $cachePath, $config->httpAuth(), $config->awsCli(), $downloader),
+            new ProviderClient($modx, $logger, $downloader)
         );
     }
 

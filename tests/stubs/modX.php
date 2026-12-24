@@ -19,6 +19,21 @@ class modX
     /** @var array<string, array<int, object>> */
     public $objects = [];
 
+    /** @var array<int, array{string, array}> вызовы процессоров по порядку */
+    public $processors = [];
+
+    /** @var callable|null function (string $action, array $properties, modX $modx): ?string — текст ошибки */
+    public $onProcessor;
+
+    /** @var array<string, string> */
+    public $version = ['code_name' => 'revolution', 'full_version' => '2.8.8-pl'];
+
+    /** @var string */
+    public $uuid = 'uuid';
+
+    /** @var mixed */
+    public $logTarget = 'ECHO';
+
     public function __construct(array $config = [])
     {
         $this->config = $config;
@@ -29,8 +44,76 @@ class modX
         return array_key_exists($key, $this->config) ? $this->config[$key] : $default;
     }
 
+    public function setOption($key, $value)
+    {
+        $this->config[$key] = $value;
+    }
+
+    public function getVersionData()
+    {
+        return $this->version;
+    }
+
+    public function setLogTarget($target)
+    {
+        $old = $this->logTarget;
+        $this->logTarget = $target;
+
+        return $old;
+    }
+
+    public function escape($name)
+    {
+        return $name;
+    }
+
+    public function quote($value)
+    {
+        return $value;
+    }
+
+    public function newQuery($class)
+    {
+        return new class {
+            public $criteria = [];
+
+            public function where($criteria)
+            {
+                $this->criteria = $criteria;
+            }
+        };
+    }
+
+    public function runProcessor($action, $properties = [], $options = [])
+    {
+        $this->processors[] = [$action, $properties];
+        $error = $this->onProcessor !== null ? ($this->onProcessor)($action, $properties, $this) : null;
+
+        return new class($error) {
+            private $error;
+
+            public function __construct($error)
+            {
+                $this->error = $error;
+            }
+
+            public function isError()
+            {
+                return $this->error !== null;
+            }
+
+            public function getMessage()
+            {
+                return (string) $this->error;
+            }
+        };
+    }
+
     public function log($level, $message)
     {
+        if (is_array($this->logTarget) && isset($this->logTarget['options']['var'])) {
+            $this->logTarget['options']['var'][] = ['level' => $level === self::LOG_LEVEL_ERROR ? 'ERROR' : 'INFO', 'msg' => $message];
+        }
         $this->logged[] = [$level, $message];
     }
 
@@ -58,6 +141,13 @@ class modX
 
     public function getIterator($class, $criteria = null)
     {
-        return new ArrayIterator($this->objects[$class] ?? []);
+        $objects = $this->objects[$class] ?? [];
+        $where = is_object($criteria) ? $criteria->criteria : [];
+        $name = preg_match('/^UCASE\(package_name\) = UCASE\((.*)\)$/s', (string) ($where[0][0] ?? ''), $m) ? $m[1] : null;
+
+        return new ArrayIterator(array_values(array_filter($objects, static function ($object) use ($where, $name): bool {
+            return (!array_key_exists('installed:IS NOT', $where) || $object->get('installed') !== null)
+                && ($name === null || strcasecmp((string) $object->get('package_name'), $name) === 0);
+        })));
     }
 }
