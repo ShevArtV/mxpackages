@@ -1,0 +1,17 @@
+schema: spec-driven
+
+context: |
+  Language: ru
+  All artifacts must be written in ru.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+  Проект: mxPackages — MODX-пакет, который держит набор transport-пакетов сайта в реестре
+  packages.lock.php и ставит их из зеркала одинаково на всех площадках.
+  Стек: PHP 7.4+, MODX Revolution 2.8 (xPDO), mxMigrations. CLI core/components/mxpackages/bin/mxpackages.php.
+  Репозиторий публичный: подробности об уязвимостях в спеки, коммиты и changelog не пишутся.
+
+rules:
+  specs:
+    - Каждый сценарий проверяем тестом или воспроизводимой командой; WHEN — конкретное состояние и действие, THEN — наблюдаемый результат
+  tasks:
+    - На каждый сценарий дельты — пункт с тестом, который его проверяет (файл теста)
+    - Последние пункты — changelog (core/components/mxpackages/docs/changelog.txt), версия, релиз, openspec archive
