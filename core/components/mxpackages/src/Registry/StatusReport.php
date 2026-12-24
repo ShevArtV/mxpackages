@@ -45,7 +45,7 @@ class StatusReport
             }
             $identifier = strtolower(Signature::identifier((string) $entry['signature']));
             if (isset($marks[$identifier])) {
-                $note = "установка {$marks[$identifier]} прервана — install --apply поставит версию реестра"
+                $note = "установка или удаление {$marks[$identifier]} прервано — install --apply поставит версию реестра"
                     . ($verdict === 'no_archive' || $verdict === 'checksum' ? "; {$note}" : '');
                 $verdict = 'interrupted';
                 unset($marks[$identifier]);
@@ -93,7 +93,7 @@ class StatusReport
             'wanted' => '—',
             'installed' => $installed,
             'verdict' => 'interrupted',
-            'note' => "установка {$signature} прервана, в реестре пакета нет — повтори add --apply; не нужен — затем remove --apply",
+            'note' => "установка или удаление {$signature} прервано, в реестре пакета нет — повтори add --apply; не нужен — затем remove --apply",
         ];
     }
 

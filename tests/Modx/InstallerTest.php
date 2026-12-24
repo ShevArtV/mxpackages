@@ -168,4 +168,15 @@ final class InstallerTest extends TestCase
         self::assertSame('foo-2.0.0-pl', $this->box->modx->processors[0][1]['signature']);
         self::assertSame([], $this->installer()->pending()->all());
     }
+
+    public function testFailedUninstallLeavesTheMark(): void
+    {
+        $this->box->modx->objects[self::PACKAGE] = [new FakePackage('foo-2.0.0-pl', '2026-01-02 10:00:00')];
+        $this->box->modx->onProcessor = static function (string $action): ?string {
+            return $action === 'workspace/packages/uninstall' ? 'файл занят' : null;
+        };
+
+        self::assertStringStartsWith('не удалось снять', $this->installer()->uninstall(['foo'])['foo']);
+        self::assertSame(['foo' => 'foo-2.0.0-pl'], $this->installer()->pending()->all());
+    }
 }

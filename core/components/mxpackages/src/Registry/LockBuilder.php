@@ -131,7 +131,7 @@ class LockBuilder
         }
         $interrupted = $marks[strtolower(Signature::identifier($item['signature']))] ?? null;
         if ($interrupted !== null) {
-            return "установка {$interrupted} прервана — сначала почини: install --apply или add --apply";
+            return "установка или удаление {$interrupted} прервано — сначала почини: install --apply или add --apply";
         }
         $source = $this->ws->installer()->packagesPath() . Signature::archive($item['signature']);
         if ($force || $item['sha256'] === null || !is_readable($source)) {

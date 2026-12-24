@@ -78,7 +78,7 @@ class LockInstaller
         $wanted = (string) $entry['version'];
         $interrupted = $this->ws->installer()->pending()->of(Signature::identifier((string) $entry['signature']));
         if ($interrupted !== null) {
-            return ['repair', "план: {$wanted} — установка {$interrupted} была прервана"];
+            return ['repair', "план: {$wanted} — установка или удаление {$interrupted} прервано"];
         }
         $installed = $this->ws->installer()->installedVersion($name);
         if ($installed === null) {

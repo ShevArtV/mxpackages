@@ -72,21 +72,32 @@ class Installer
         $output = [];
         foreach ($packages as $packageName) {
             try {
-                $signature = $this->signatureToRemove($packageName);
+                $output[$packageName] = $this->uninstallOne($packageName);
             } catch (\RuntimeException $e) {
                 $output[$packageName] = 'не удалось снять: ' . $e->getMessage();
-                continue;
+                $this->logger->error("Не удалось снять {$packageName}: " . $e->getMessage());
             }
-            if ($signature === null) {
-                $output[$packageName] = 'не установлен';
-                continue;
-            }
+        }
 
+        return $output;
+    }
+
+    /** Снять один пакет. Сбой посреди удаления оставляет ту же отметку, что и сбой установки. */
+    private function uninstallOne(string $packageName): string
+    {
+        $signature = $this->signatureToRemove($packageName);
+        if ($signature === null) {
+            return 'не установлен';
+        }
+
+        $this->pending->begin($signature);
+        $step = Unfinished::begin(static function () use ($signature): string {
+            return "удаление {$signature} оборвалось: процесс завершился внутри пакета. Повторите команду";
+        });
+        try {
             $res = $this->modx->runProcessor('workspace/packages/uninstall', ['signature' => $signature]);
             if ($res->isError()) {
-                $output[$packageName] = "не удалось снять {$signature}: " . $res->getMessage();
-                $this->logger->error("Не удалось снять {$signature}: " . $res->getMessage());
-                continue;
+                throw new \RuntimeException("{$signature}: " . $res->getMessage());
             }
 
             $removed = 0;
@@ -98,13 +109,13 @@ class Installer
                     $removed++;
                 }
             }
-
             $this->pending->finish($signature);
-            $output[$packageName] = "снят ({$signature}), удалено версий: {$removed}";
-            $this->logger->info("Пакет {$packageName} снят ({$signature})");
+        } finally {
+            Unfinished::end($step);
         }
+        $this->logger->info("Пакет {$packageName} снят ({$signature})");
 
-        return $output;
+        return "снят ({$signature}), удалено версий: {$removed}";
     }
 
     /**
