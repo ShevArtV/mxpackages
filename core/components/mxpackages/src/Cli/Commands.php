@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace MxPackages\Cli;
 
 use MxPackages\Config\ProjectConfig;
+use MxPackages\Http\Downloader;
+use MxPackages\Mirror\LocalPackageMirror;
 use MxPackages\Modx\ProviderClient;
 use MxPackages\Registry\InstalledState;
 use MxPackages\Registry\LockBuilder;
 use MxPackages\Registry\LockInstaller;
+use MxPackages\Registry\MirrorPruner;
 use MxPackages\Registry\MirrorSync;
 use MxPackages\Registry\PackageAdder;
 use MxPackages\Registry\PackageRemover;
@@ -17,6 +20,7 @@ use MxPackages\Registry\ProviderSync;
 use MxPackages\Registry\StatusReport;
 use MxPackages\Registry\Workspace;
 use MxPackages\Registry\WorkspaceFactory;
+use MxPackages\Support\ProcessLock;
 
 /**
  * Обработчики подкоманд. Каждый возвращает код выхода.
@@ -25,7 +29,7 @@ use MxPackages\Registry\WorkspaceFactory;
  */
 final class Commands
 {
-    public const LIST = ['status', 'install', 'reinstall', 'publish', 'warm', 'add', 'update', 'remove', 'lock', 'prune', 'providers'];
+    private const LOCK_WAIT = 30;
 
     /** @var Workspace */
     private $ws;
@@ -53,6 +57,19 @@ final class Commands
         $this->out->line('Реестр:  ' . $this->ws->lock()->path());
         $this->out->line();
 
+        if (!$this->apply() && $command !== 'warm') {
+            return $this->dispatch($command);
+        }
+        $lock = ProcessLock::acquire($this->ws->installer()->packagesPath() . '.mxpackages.lock', self::LOCK_WAIT);
+        try {
+            return $this->dispatch($command);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function dispatch(string $command): int
+    {
         switch ($command) {
             case 'status':
                 return $this->status();
@@ -66,7 +83,7 @@ final class Commands
                     'привести сайт к реестру'
                 );
             case 'reinstall':
-                return $this->single((new LockInstaller($this->ws))->reinstall((string) $this->target(), !$this->apply()), 'поставить заново');
+                return $this->single((new LockInstaller($this->ws))->reinstall($this->target(), !$this->apply()), 'поставить заново');
             case 'add':
             case 'update':
                 return $this->add($command);
@@ -76,9 +93,13 @@ final class Commands
                 return $this->lock();
             case 'prune':
                 return $this->prune();
+            case 'mirror-prune':
+                return $this->mirrorPrune();
             case 'providers':
+                $http = new Downloader(180, $this->config->allowHttp(), $this->config->maxDownloadBytes());
+
                 return $this->rows(
-                    (new ProviderSync($this->ws->modx(), $this->config->providersPath()))->sync($this->apply()),
+                    (new ProviderSync($this->ws->modx(), $this->config->providersPath(), $http))->sync($this->apply()),
                     ['provider' => 'провайдер', 'action' => 'действие', 'note' => 'примечание'],
                     'применить'
                 );
@@ -98,7 +119,13 @@ final class Commands
         $this->out->line();
         $this->out->line('Всего: ' . count($rows) . ', расхождений: ' . count($problems));
 
-        if ($orphans = $report->orphans()) {
+        try {
+            $orphans = $report->orphans();
+        } catch (\RuntimeException $e) {
+            $orphans = [];
+            $this->out->line('⚠ состав зеркала не получен: ' . $e->getMessage());
+        }
+        if ($orphans) {
             $this->out->line();
             $this->out->line('В зеркале лишнее (нет в реестре): ' . count($orphans) . ', '
                 . Output::megabytes((int) array_sum(array_column($orphans, 'size'))));
@@ -130,14 +157,11 @@ final class Commands
 
             return 0;
         }
-        if ($this->target() === null) {
-            return 1;
-        }
 
         $file = $this->args->value('file');
         $source = $this->args->value('source') ?? ($file !== null ? ProviderClient::ORIGIN_FILE : null);
         $result = $adder->add(
-            (string) $this->target(),
+            $this->target(),
             $source,
             $this->args->value('version'),
             $file,
@@ -155,16 +179,13 @@ final class Commands
 
     private function remove(): int
     {
-        if ($this->target() === null) {
-            return 1;
-        }
         $remover = new PackageRemover(
             $this->ws,
             WorkspaceFactory::migrationsDir($this->config, (string) $this->ws->modx()->getOption('core_path')),
             $this->config->modxRoot(),
             $this->config->userId()
         );
-        $result = $remover->remove((string) $this->target(), $this->apply());
+        $result = $remover->remove($this->target(), $this->apply());
         $this->out->line(($result['success'] ? '✓ ' : '✗ ') . $result['message']);
         if ($result['migration']) {
             $this->out->line('  миграция: ' . $result['migration']);
@@ -211,8 +232,8 @@ final class Commands
 
     private function prune(): int
     {
-        $keep = $this->args->value('keep') !== null ? (int) $this->args->value('keep') : 2;
-        $result = (new Pruner($this->ws))->prune($keep, $this->apply());
+        $keep = $this->args->number('keep', 2);
+        $result = (new Pruner($this->ws, new InstalledState($this->ws->modx())))->prune($keep, $this->apply());
         $rows = array_map(static function (array $row): array {
             return ['signature' => $row['signature'], 'action' => $row['action'], 'size' => Output::megabytes($row['size'])];
         }, $result);
@@ -226,6 +247,24 @@ final class Commands
         }
 
         return 0;
+    }
+
+    private function mirrorPrune(): int
+    {
+        $mirror = $this->ws->mirror();
+        if (!$mirror instanceof LocalPackageMirror) {
+            throw new \RuntimeException('mirror-prune чистит только зеркало-каталог: запустите команду на сервере, где оно лежит');
+        }
+        $also = array_values(array_filter(array_map('trim', explode(',', (string) $this->args->value('also')))));
+        $keep = $this->args->number('keep', 2);
+        $result = (new MirrorPruner($mirror, $this->ws->lock()))->prune($keep, $also, $this->apply());
+        if (!$also) {
+            $this->out->line('⚠ учтён только свой реестр: если зеркалом пользуются другие сайты, перечислите их реестры в --also');
+        }
+        $this->out->line("Архивы из реестров остаются, из прочих — по {$keep} новейших на пакет.");
+        $this->out->line('Объём: ' . Output::megabytes((int) array_sum(array_column($result, 'size'))));
+
+        return $this->rows($result, ['archive' => 'архив', 'action' => 'действие'], 'удалить');
     }
 
     /**
@@ -263,14 +302,9 @@ final class Commands
         return $result['success'] ? 0 : 1;
     }
 
-    private function target(): ?string
+    private function target(): string
     {
-        $target = $this->args->positional(1);
-        if ($target === null) {
-            $this->out->line('Не задано имя пакета: mxpackages ' . $this->args->positional(0) . ' <имя>');
-        }
-
-        return $target;
+        return (string) $this->args->positional(1);
     }
 
     private function apply(): bool

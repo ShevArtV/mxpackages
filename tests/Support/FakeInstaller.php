@@ -57,7 +57,7 @@ final class FakeInstaller extends Installer
             return ['success' => false, 'message' => $error];
         }
         $this->installed[] = $signature;
-        $this->versions[strtolower(self::identifierFromSignature($signature))] = self::versionFromSignature($signature);
+        $this->versions[strtolower(\MxPackages\Support\Signature::identifier($signature))] = self::versionFromSignature($signature);
 
         return ['success' => true, 'message' => "{$signature} установлен"];
     }

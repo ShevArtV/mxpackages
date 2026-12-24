@@ -6,6 +6,7 @@ namespace MxPackages\Registry;
 
 use MxPackages\Modx\Installer;
 use MxPackages\Support\Files;
+use MxPackages\Support\Signature;
 
 /**
  * Чистка `core/packages/` от старых версий (`prune`).
@@ -15,29 +16,44 @@ class Pruner
     /** @var Workspace */
     private $ws;
 
-    public function __construct(Workspace $ws)
+    /** @var InstalledState */
+    private $state;
+
+    public function __construct(Workspace $ws, InstalledState $state)
     {
         $this->ws = $ws;
+        $this->state = $state;
     }
 
     /**
      * Оставить актуальную версию плюс $keep предыдущих. Сносятся архив и
-     * распаковка; версия из реестра не удаляется никогда.
+     * распаковка. Не удаляются никогда: версия из реестра, установленная версия,
+     * сам MODX (`core`) и файлы с непонятными именами.
      *
      * @return array<int, array{signature: string, action: string, size: int}>
      */
     public function prune(int $keep = 2, bool $apply = false): array
     {
+        if ($keep < 0) {
+            throw new \InvalidArgumentException('keep не может быть отрицательным');
+        }
         $dir = $this->ws->installer()->packagesPath();
-        $locked = [];
+        $used = [];
         foreach ($this->ws->lock()->read() as $entry) {
-            $locked[(string) $entry['signature']] = true;
+            $used[(string) $entry['signature']] = true;
+        }
+        foreach ($this->state->packages() as $package) {
+            $used[$package['signature']] = true;
         }
 
         $groups = [];
         foreach (glob($dir . '*.transport.zip') ?: [] as $path) {
             $signature = basename($path, '.transport.zip');
-            $groups[strtolower(Installer::identifierFromSignature($signature))][] = [
+            $identifier = strtolower(Signature::identifier($signature));
+            if ($identifier === 'core' || !Signature::isValid($signature)) {
+                continue;
+            }
+            $groups[$identifier][] = [
                 'signature' => $signature,
                 'path' => $path,
                 'version' => Installer::versionFromSignature($signature),
@@ -51,7 +67,7 @@ class Pruner
             });
 
             foreach (array_slice($items, $keep + 1) as $item) {
-                if (isset($locked[$item['signature']])) {
+                if (isset($used[$item['signature']])) {
                     continue;
                 }
                 $size = (int) filesize($item['path']);

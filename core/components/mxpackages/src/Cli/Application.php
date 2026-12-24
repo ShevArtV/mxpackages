@@ -6,6 +6,7 @@ namespace MxPackages\Cli;
 
 use MxPackages\Config\ProjectConfig;
 use MxPackages\Registry\WorkspaceFactory;
+use MxPackages\Support\Owner;
 
 /**
  * Точка входа CLI: конфиг → MODX в контексте mgr → подкоманда.
@@ -27,13 +28,21 @@ final class Application
      */
     public function run(array $argv): int
     {
-        $args = new Arguments($argv);
-        $command = $args->positional(0) ?? 'help';
+        if (array_intersect($argv, ['--help', '-h'])) {
+            $argv = ['help'];
+        }
+        try {
+            $args = new Arguments($argv);
+        } catch (\InvalidArgumentException $e) {
+            $this->out->line('✗ ' . $e->getMessage());
+            $this->out->line('Справка: mxpackages help');
 
-        if (!in_array($command, Commands::LIST, true)) {
-            $this->help($command === 'help' ? null : $command);
+            return 1;
+        }
+        if ($args->command() === 'help') {
+            $this->out->line(Help::TEXT);
 
-            return $command === 'help' ? 0 : 1;
+            return 0;
         }
 
         $file = $args->value('config') ?? (string) getenv(self::ENV_CONFIG);
@@ -45,10 +54,10 @@ final class Application
 
         try {
             $config = ProjectConfig::fromFile($file);
-            $modx = $this->bootModx($config);
+            $modx = $this->bootModx($config, $args->flag('allow-root'));
             $workspace = WorkspaceFactory::create($modx, $config);
 
-            return (new Commands($workspace, $config, $args, $this->out))->run($command);
+            return (new Commands($workspace, $config, $args, $this->out))->run($args->command());
         } catch (\Throwable $e) {
             $this->out->line('✗ ' . $e->getMessage());
 
@@ -60,7 +69,7 @@ final class Application
      * MODX в контексте mgr от пользователя из конфига: процессорам
      * `workspace/packages/*` нужны и контекст, и право `packages`.
      */
-    private function bootModx(ProjectConfig $config): \modX
+    private function bootModx(ProjectConfig $config, bool $allowRoot): \modX
     {
         $coreConfig = $config->modxRoot() . 'config.core.php';
         if (!is_readable($coreConfig)) {
@@ -71,6 +80,7 @@ final class Application
             define('MODX_API_MODE', true);
         }
         require_once $coreConfig;
+        $this->checkOwner(MODX_CORE_PATH, $allowRoot);
         require_once MODX_CORE_PATH . 'model/modx/modx.class.php';
 
         $modx = new \modX();
@@ -88,26 +98,22 @@ final class Application
         return $modx;
     }
 
-    private function help(?string $unknown): void
+    /**
+     * До подъёма MODX: он сам пишет в core/cache от текущего пользователя.
+     */
+    private function checkOwner(string $corePath, bool $allowRoot): void
     {
-        if ($unknown !== null) {
-            $this->out->line("Неизвестная команда: {$unknown}");
-            $this->out->line();
+        $owner = Owner::ofSite($corePath);
+        if ($owner === null || !function_exists('posix_geteuid')) {
+            return;
         }
-        $this->out->line('mxpackages <команда> [имя] --config=<путь> [--apply]');
-        $this->out->line();
-        $this->out->line('  status                   расхождения сайта и зеркала с реестром');
-        $this->out->line('  install [--downgrade]    привести сайт к реестру');
-        $this->out->line('  reinstall <имя>          поставить пакет заново той же версией');
-        $this->out->line('  add <имя> --source=<провайдер>|file [--file=<zip>] [--version=<v>]');
-        $this->out->line('  update <имя> | --check   поднять версию / что новее у провайдера');
-        $this->out->line('  remove <имя>             миграция удаления + запись из реестра');
-        $this->out->line('  lock [--force]           пересобрать реестр по сайту');
-        $this->out->line('  publish                  дослать в зеркало недостающие архивы');
-        $this->out->line('  warm                     скачать архивы реестра в локальный кэш');
-        $this->out->line('  prune [--keep=2]         убрать старые версии из core/packages/');
-        $this->out->line('  providers                привести провайдеров к providers.php');
-        $this->out->line();
-        $this->out->line('Без --apply команды, меняющие сайт, только показывают план.');
+        $refusal = Owner::refusal(posix_geteuid(), $owner, $allowRoot);
+        if ($refusal !== null) {
+            throw new \RuntimeException($refusal);
+        }
+        $warning = Owner::warning(posix_geteuid(), $owner);
+        if ($warning !== null) {
+            $this->out->line('⚠ ' . $warning);
+        }
     }
 }

@@ -8,7 +8,7 @@ final class Output
 {
     public function line(string $text = ''): void
     {
-        echo $text . PHP_EOL;
+        echo self::masked($text) . PHP_EOL;
     }
 
     /**
@@ -24,6 +24,11 @@ final class Output
 
             return;
         }
+        $rows = array_map(static function (array $row): array {
+            return array_map(static function ($value): string {
+                return self::masked((string) $value);
+            }, $row);
+        }, $rows);
         $widths = [];
         foreach ($headers as $key => $title) {
             $widths[$key] = mb_strlen($title);
@@ -46,6 +51,12 @@ final class Output
         foreach ($rows as $row) {
             $this->line($render($row));
         }
+    }
+
+    /** Логин и пароль в адресах не печатаем: вывод уходит в журналы CI. */
+    private static function masked(string $text): string
+    {
+        return (string) preg_replace('~://[^/\s@]+@~', '://***@', $text);
     }
 
     public static function megabytes(int $bytes): string

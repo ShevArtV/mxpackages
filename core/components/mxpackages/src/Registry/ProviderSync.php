@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace MxPackages\Registry;
 
+use MxPackages\Http\Downloader;
+
 /**
  * Привести `transport_providers` к файлу `providers.php` проекта (`providers`).
  *
@@ -12,7 +14,8 @@ namespace MxPackages\Registry;
  *    'username' => '...', 'api_key_env' => 'MODSTORE_KEY']
  *
  * Ключи в git не кладутся: в файле имя переменной окружения, значение берётся
- * с сервера. Пустая переменная существующий ключ не затирает. Провайдер ищется
+ * с сервера. Пустая переменная существующий ключ не затирает, но на другой хост
+ * прежний ключ не переезжает: он сбрасывается. Провайдер ищется
  * по имени: двух провайдеров с одним адресом и разными ключами по адресу не
  * различить.
  */
@@ -24,10 +27,14 @@ class ProviderSync
     /** @var string */
     private $path;
 
-    public function __construct(\modX $modx, string $path)
+    /** @var Downloader */
+    private $http;
+
+    public function __construct(\modX $modx, string $path, Downloader $http)
     {
         $this->modx = $modx;
         $this->path = $path;
+        $this->http = $http;
     }
 
     /**
@@ -62,6 +69,10 @@ class ProviderSync
      */
     private function syncOne(string $name, string $serviceUrl, array $item, bool $apply): array
     {
+        $refusal = $this->http->refusal($serviceUrl);
+        if ($refusal !== null) {
+            return ['provider' => $name, 'action' => 'error', 'note' => $refusal];
+        }
         $apiKey = !empty($item['api_key_env']) ? (string) getenv((string) $item['api_key_env']) : '';
 
         $provider = $this->modx->getObject('transport.modTransportProvider', ['name' => $name]);
@@ -74,6 +85,12 @@ class ProviderSync
             $provider = $this->modx->newObject('transport.modTransportProvider');
             $provider->fromArray(['name' => $name, 'service_url' => $serviceUrl, 'active' => 1, 'created' => date('Y-m-d H:i:s')]);
             $changes[] = 'создан';
+        }
+
+        $moved = self::host((string) $provider->get('service_url')) !== self::host($serviceUrl);
+        if ($moved && $apiKey === '' && (string) $provider->get('api_key') !== '') {
+            $provider->set('api_key', '');
+            $changes[] = 'api_key сброшен: хост другой, задайте ключ через api_key_env';
         }
 
         $fields = ['service_url' => $serviceUrl, 'username' => (string) ($item['username'] ?? '')];
@@ -100,5 +117,10 @@ class ProviderSync
         }
 
         return ['provider' => $name, 'action' => $provider->save() ? 'применено' : 'error', 'note' => implode(', ', $changes)];
+    }
+
+    private static function host(string $url): string
+    {
+        return strtolower((string) parse_url($url, PHP_URL_HOST)) . ':' . parse_url($url, PHP_URL_PORT);
     }
 }

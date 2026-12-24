@@ -31,4 +31,14 @@ final class FakeProvider
 
         return (object) ['response' => (string) @file_get_contents($this->fields['service_url'] . $path . '?' . http_build_query($params))];
     }
+
+    public function set($field, $value)
+    {
+        $this->fields[$field] = $value;
+    }
+
+    public function save()
+    {
+        return true;
+    }
 }

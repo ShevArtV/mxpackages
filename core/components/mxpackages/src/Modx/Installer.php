@@ -300,14 +300,6 @@ class Installer
         return str_replace('-ga', '-pl', implode('-', $parts));
     }
 
-    /** Идентификатор из signature: `sendit-2.8.5-pl` → `sendit`. */
-    public static function identifierFromSignature(string $signature): string
-    {
-        $parts = explode('-', $signature);
-
-        return (string) array_shift($parts);
-    }
-
     public function packagesPath(): string
     {
         return $this->modx->getOption('core_path') . 'packages/';

@@ -100,4 +100,32 @@ final class DownloaderTest extends TestCase
         self::assertStringContainsString('401', $mirror->lastError());
         self::assertFalse($mirror->put(__FILE__, 'b.transport.zip', '')['success']);
     }
+
+    public function testRedirectToAnotherHostDoesNotGetPassword(): void
+    {
+        $other = str_replace('127.0.0.1', 'localhost', self::$base);
+        self::assertNotSame(self::$base, $other);
+        $error = (new Downloader(30, true))->download(
+            self::$base . '/redirect/' . rawurlencode($other . '/pkg/a.transport.zip'),
+            $this->dir . '/a',
+            'user:secret'
+        );
+
+        self::assertStringContainsString('401', (string) $error);
+        self::assertFileDoesNotExist($this->dir . '/a');
+    }
+
+    public function testPlainHttpNeedsConsent(): void
+    {
+        self::assertStringContainsString('allow_http', (string) (new Downloader())->download(self::$base . '/open/a.transport.zip', $this->dir . '/a'));
+        self::assertNotNull((new Downloader(30, true))->download(self::$base . '/redirect/' . rawurlencode('file:///etc/hostname'), $this->dir . '/a'));
+    }
+
+    public function testTruncatedAndTooBigAnswersAreErrors(): void
+    {
+        self::assertNotNull((new Downloader(5, true))->download(self::$base . '/open/truncated.transport.zip', $this->dir . '/t'));
+        self::assertNotNull((new Downloader(30, true, 1000))->download(self::$base . '/open/big.transport.zip', $this->dir . '/b'));
+        self::assertNull((new Downloader(30, true))->download(self::$base . '/open/big.transport.zip', $this->dir . '/ok'));
+        self::assertSame(['.', '..', 'ok'], scandir($this->dir));
+    }
 }
