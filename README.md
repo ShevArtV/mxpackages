@@ -7,12 +7,13 @@
 Архивы берутся из зеркала (локальный каталог, S3 или HTTP), а не у провайдера: новая
 версия на modstore не меняет того, что встанет на сервере.
 
-- MODX 2.8+, PHP 7.4+;
+- MODX 2.8+, PHP 7.4+ с расширением curl;
 - удаление пакетов оформляется миграцией [mxMigrations](https://github.com/ShevArtV/mxmigrations);
 - настройка `mxpackages.block_manager_install` запрещает установку пакетов из админки.
 
 Документация — [`core/components/mxpackages/docs/readme.txt`](core/components/mxpackages/docs/readme.txt),
-пример конфига — [`docs/config.example.php`](core/components/mxpackages/docs/config.example.php).
+пример конфига — [`docs/config.example.php`](core/components/mxpackages/docs/config.example.php),
+инструкция для агента — [`docs/agents.md`](core/components/mxpackages/docs/agents.md).
 
 ## Разработка
 
