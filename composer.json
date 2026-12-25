@@ -7,6 +7,8 @@
     "php": ">=7.4"
   },
   "require-dev": {
+    "modx/revolution": "^2.8.10",
+    "phpstan/phpstan": "^2.1",
     "phpunit/phpunit": "^9.6"
   },
   "autoload": {
@@ -20,9 +22,15 @@
     }
   },
   "scripts": {
-    "test": "phpunit"
+    "test": "phpunit",
+    "analyse": "phpstan analyse --no-progress --memory-limit=2G"
   },
   "config": {
+    "audit": {
+      "ignore": {
+        "PKSA-xzqv-w6dn-tnz5": "MODX нужен только как описания классов для PHPStan: не выполняется и в пакет не входит"
+      }
+    },
     "platform": {
       "php": "7.4.33"
     },

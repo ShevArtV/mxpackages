@@ -8,6 +8,7 @@ MODX 2-пакет: реестр `packages.lock.php` + зеркало архив�
   `Modx` (процессоры и провайдеры), `Http`, `Cli`, `Guard`, `Support`.
 - `core/components/mxpackages/docs/` — readme, changelog, пример конфига, `agents.md` (для агента на сайте).
 - `modxbuilder/mxpackages/build/` — сборка; `modxbuilder/tools/` в git не входит, берётся из соседнего пакета.
+- Плагин заводит и обновляет `build/resolvers/plugin.resolver.php`, не архив: приоритет и `disabled` — настройки сайта.
 - `tests/` — PHPUnit 9.6; MODX подменён `tests/stubs/modX.php`.
 
 ## Спецификации: OpenSpec
@@ -23,6 +24,7 @@ MODX 2-пакет: реестр `packages.lock.php` + зеркало архив�
 - Команда, меняющая что-либо, без `--apply` только показывает план.
 - Всё пришедшее извне имя — через `Support\Signature` до первого обращения к диску.
 - Проверки не гонять на настоящем зеркале, S3 и провайдерах.
+- До сдачи: `composer analyse` (PHPStan), Infection (`infection.json5`), `bin/impact-diff.py` из БЗ.
 - Нужен PHP с `curl`, `dom`, `mbstring`: `vendor/bin/phpunit` на 7.4 и 8.1–8.4.
 
 ## Выпуск

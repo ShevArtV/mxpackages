@@ -1,0 +1,8 @@
+{
+    // Мутации изменённых строк; запускает pkg-check.
+    "source": {"directories": ["core/components/mxpackages/src"]},
+    "bootstrap": "tests/bootstrap.php",
+    "phpUnit": {"configDir": "."},
+    "timeout": 60,
+    "mutators": {"@default": true}
+}

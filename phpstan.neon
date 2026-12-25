@@ -1,0 +1,19 @@
+# Статический анализ пакета: composer install && composer analyse. Обязателен в каждой версии (pkg-check).
+parameters:
+    level: 5
+    phpVersion: 70400
+    paths:
+        - core/components/mxpackages
+        - modxbuilder/mxpackages/build/resolvers
+    excludePaths:
+        - core/components/mxpackages/docs
+    scanDirectories:
+        - vendor/modx/revolution/core/model/modx
+        - vendor/modx/revolution/core/xpdo
+    bootstrapFiles:
+        - tests/phpstan-bootstrap.php
+    ignoreErrors:
+        # Список резолверов подключает сборщик внутри своего метода: $this приходит оттуда.
+        -
+            identifier: variable.undefined
+            path: modxbuilder/mxpackages/build/resolvers/resolvers.php

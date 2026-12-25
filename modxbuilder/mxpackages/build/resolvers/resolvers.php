@@ -8,6 +8,7 @@ return [
         ],
     ],
     'php' => [
+        ['source' => $this->config['resolvers'] . 'plugin.resolver.php'],
         ['source' => $this->config['resolvers'] . 'uninstall.resolver.php'],
     ],
 ];

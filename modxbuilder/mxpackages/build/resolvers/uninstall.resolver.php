@@ -1,7 +1,7 @@
 <?php
 
 /**
- * Удаление пакета: убрать свой плагин и настройку.
+ * Удаление пакета: убрать свой плагин, настройку и категорию.
  *
  * После обновления MODX считает их существовавшими до пакета и при удалении
  * оставляет, а файлов, на которые ссылается плагин, уже нет.
@@ -17,6 +17,7 @@ if ($options[xPDOTransport::PACKAGE_ACTION] !== xPDOTransport::ACTION_UNINSTALL)
 $own = [
     'modPlugin' => ['name' => 'mxPackages'],
     'modSystemSetting' => ['key' => 'mxpackages.block_manager_install'],
+    'modCategory' => ['category' => 'mxPackages'],
 ];
 foreach ($own as $class => $criteria) {
     $object = $transport->xpdo->getObject($class, $criteria);
