@@ -25,6 +25,9 @@ class modX
     /** @var callable|null function (string $action, array $properties, modX $modx): ?string — текст ошибки */
     public $onProcessor;
 
+    /** @var array<int|string, array<string, mixed>> плагины, загруженные в начале процесса */
+    public $pluginCache = [];
+
     /** @var array<string, string> */
     public $version = ['code_name' => 'revolution', 'full_version' => '2.8.8-pl'];
 

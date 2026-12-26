@@ -95,6 +95,7 @@ class Installer
             return "удаление {$signature} оборвалось: процесс завершился внутри пакета. Повторите команду";
         });
         try {
+            $this->forgetPlugins();
             $res = $this->modx->runProcessor('workspace/packages/uninstall', ['signature' => $signature]);
             if ($res->isError()) {
                 throw new \RuntimeException("{$signature}: " . $res->getMessage());
@@ -244,6 +245,7 @@ class Installer
     private function process(string $signature, string $sha256): array
     {
         $journal = new InstallJournal();
+        $this->forgetPlugins();
         try {
             $res = $journal->capture($this->modx, function () use ($signature) {
                 return $this->modx->runProcessor('workspace/packages/install', ['signature' => $signature]);
@@ -266,6 +268,16 @@ class Installer
         $this->logger->info("Установлен {$signature}");
 
         return ['success' => true, 'message' => "{$signature} установлен{$journal->summary()}{$notes}"];
+    }
+
+    /**
+     * Забыть плагины, загруженные до смены пакета: дальше ядро читает их из базы.
+     * Иначе OnCacheUpdate, которое ядро зовёт сразу после сброса кэша, заново
+     * записывает в core/cache/includes/ прежний код плагина.
+     */
+    private function forgetPlugins(): void
+    {
+        $this->modx->pluginCache = [];
     }
 
     /**
