@@ -95,7 +95,7 @@ class Installer
             return "удаление {$signature} оборвалось: процесс завершился внутри пакета. Повторите команду";
         });
         try {
-            $this->forgetPlugins();
+            $this->refreshPlugins();
             $res = $this->modx->runProcessor('workspace/packages/uninstall', ['signature' => $signature]);
             if ($res->isError()) {
                 throw new \RuntimeException("{$signature}: " . $res->getMessage());
@@ -245,7 +245,7 @@ class Installer
     private function process(string $signature, string $sha256): array
     {
         $journal = new InstallJournal();
-        $this->forgetPlugins();
+        $this->refreshPlugins();
         try {
             $res = $journal->capture($this->modx, function () use ($signature) {
                 return $this->modx->runProcessor('workspace/packages/install', ['signature' => $signature]);
@@ -271,13 +271,14 @@ class Installer
     }
 
     /**
-     * Забыть плагины, загруженные до смены пакета: дальше ядро читает их из базы.
-     * Иначе OnCacheUpdate, которое ядро зовёт сразу после сброса кэша, заново
-     * записывает в core/cache/includes/ прежний код плагина.
+     * Дальше ядро берёт плагины из базы, а не из памяти процесса. Иначе OnCacheUpdate,
+     * которое ядро зовёт сразу после сброса кэша, заново записывает в
+     * core/cache/includes/ прежний код плагина. Обнулять pluginCache нельзя — см. LivePlugins.
      */
-    private function forgetPlugins(): void
+    private function refreshPlugins(): void
     {
-        $this->modx->pluginCache = [];
+        // @phpstan-ignore assign.propertyType (ядру нужны только isset и чтение по id)
+        $this->modx->pluginCache = new LivePlugins($this->modx);
     }
 
     /**

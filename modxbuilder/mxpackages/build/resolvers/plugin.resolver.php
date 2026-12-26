@@ -37,7 +37,8 @@ if ($plugin === null) {
 if (!$plugin->get('static')) {
     $plugin->set('plugincode', $code);
 }
-if (!$plugin->save()) {
+// Код прежний — не сохраняем: OnPluginSave зря запустил бы чужие плагины.
+if ($plugin->isDirty('plugincode') && !$plugin->save()) {
     $modx->log(xPDO::LOG_LEVEL_ERROR, '[mxpackages] плагин не обновлён: база не приняла запись');
 
     return false;

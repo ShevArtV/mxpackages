@@ -13,6 +13,9 @@ final class FakeRecord
     /** @var bool fromArray вызван с записью ключевых полей */
     public $keysSet = false;
 
+    /** @var array<string, bool> изменённые поля, как в xPDO */
+    public $dirty = [];
+
     /** @var bool */
     public $removed = false;
 
@@ -35,7 +38,15 @@ final class FakeRecord
 
     public function set(string $field, $value): void
     {
+        if ($this->get($field) !== $value) {
+            $this->dirty[$field] = true;
+        }
         $this->fields[$field] = $value;
+    }
+
+    public function isDirty(string $field): bool
+    {
+        return isset($this->dirty[$field]);
     }
 
     public function fromArray(array $fields, string $prefix = '', bool $setPrimaryKeys = false, bool $rawValues = false): void

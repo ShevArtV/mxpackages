@@ -182,20 +182,23 @@ final class InstallerTest extends TestCase
 
     /**
      * Ядро при сбросе кэша зовёт OnCacheUpdate и пишет include-файл плагина из
-     * $modx->pluginCache, если он там есть, иначе — из базы.
+     * $modx->pluginCache, если он там есть, иначе — через getObject().
      *
      * @dataProvider signatures
      */
     public function testPluginLoadedBeforeInstallationDoesNotReturnToCache(string $current): void
     {
-        $include = null;
-        $this->box->modx->pluginCache = [26 => ['plugincode' => 'прежний код']];
-        $this->box->modx->objects[self::PACKAGE] = [
+        $seen = null;
+        $modx = $this->box->modx;
+        $modx->pluginRows = [26 => ['id' => 26, 'plugincode' => 'прежний код'], 63 => ['id' => 63, 'plugincode' => 'чужой']];
+        $modx->pluginCache = $modx->pluginRows;
+        $modx->objects[self::PACKAGE] = [
             new FakePackage($current, '2026-01-01 10:00:00'),
             new FakePackage('foo-2.0.0-pl', $current === 'foo-2.0.0-pl' ? '2026-01-01 10:00:00' : null),
         ];
-        $this->box->modx->onProcessor = static function (string $action, array $properties, \modX $modx) use (&$include): ?string {
-            $include = $modx->pluginCache[26]['plugincode'] ?? 'код из базы';
+        $modx->onProcessor = static function (string $action, array $properties, \modX $modx) use (&$seen): ?string {
+            $modx->pluginRows[26]['plugincode'] = 'новый код';
+            $seen = [$modx->pluginCache[26]['plugincode'] ?? 'через getObject', $modx->pluginCache[63]['plugincode'] ?? 'через getObject'];
 
             return null;
         };
@@ -204,7 +207,7 @@ final class InstallerTest extends TestCase
         $result = $this->installer()->installArchive('foo-2.0.0-pl', $this->box->root . '/src/' . $source['archive'], 0, $source['sha256']);
 
         self::assertTrue($result['success'], $result['message']);
-        self::assertSame('код из базы', $include);
+        self::assertSame(['новый код', 'чужой'], $seen);
     }
 
     public function signatures(): array
@@ -214,16 +217,19 @@ final class InstallerTest extends TestCase
 
     public function testRemovedPluginIsNotCalledFromMemory(): void
     {
-        $seen = [];
-        $this->box->modx->pluginCache = [26 => ['plugincode' => 'прежний код']];
-        $this->box->modx->objects[self::PACKAGE] = [new FakePackage('foo-2.0.0-pl', '2026-01-02 10:00:00')];
-        $this->box->modx->onProcessor = static function (string $action, array $properties, \modX $modx) use (&$seen): ?string {
-            $seen[$action] = $modx->pluginCache;
+        $seen = null;
+        $modx = $this->box->modx;
+        $modx->pluginRows = [26 => ['id' => 26, 'plugincode' => 'снимаемый'], 63 => ['id' => 63, 'plugincode' => 'чужой']];
+        $modx->pluginCache = $modx->pluginRows;
+        $modx->objects[self::PACKAGE] = [new FakePackage('foo-2.0.0-pl', '2026-01-02 10:00:00')];
+        $modx->onProcessor = static function (string $action, array $properties, \modX $modx) use (&$seen): ?string {
+            unset($modx->pluginRows[26]);
+            $seen = $seen ?? [isset($modx->pluginCache[26]), isset($modx->pluginCache[63])];
 
             return null;
         };
 
         self::assertStringStartsWith('снят', $this->installer()->uninstall(['foo'])['foo']);
-        self::assertSame([], $seen['workspace/packages/uninstall']);
+        self::assertSame([false, true], $seen);
     }
 }

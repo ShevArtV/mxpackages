@@ -25,7 +25,13 @@ class modX
     /** @var callable|null function (string $action, array $properties, modX $modx): ?string — текст ошибки */
     public $onProcessor;
 
-    /** @var array<int|string, array<string, mixed>> плагины, загруженные в начале процесса */
+    /** @var array<int, array<string, mixed>> таблица modx_site_plugins: id => строка */
+    public $pluginRows = [];
+
+    /** @var bool */
+    public $dbFails = false;
+
+    /** @var array<int|string, array<string, mixed>>|ArrayAccess плагины, загруженные в начале процесса */
     public $pluginCache = [];
 
     /** @var array<string, string> */
@@ -75,14 +81,66 @@ class modX
         return $value;
     }
 
-    public function newQuery($class)
+    public function loadClass($class)
     {
-        return new class {
+        return $class;
+    }
+
+    public function getSelectColumns($class)
+    {
+        return "{$class}.*";
+    }
+
+    public function newQuery($class, $criteria = null)
+    {
+        $row = $class === 'modPlugin' ? ($this->pluginRows[$criteria['id'] ?? 0] ?? false) : false;
+
+        return new class($row, $this->dbFails) {
             public $criteria = [];
+            public $columns = '';
+            public $stmt;
+
+            public function __construct($row, $fails)
+            {
+                $this->stmt = new class($row, $fails) {
+                    private $row;
+                    private $fails;
+
+                    public function __construct($row, $fails)
+                    {
+                        $this->row = $row;
+                        $this->fails = $fails;
+                    }
+
+                    public function execute()
+                    {
+                        return !$this->fails;
+                    }
+
+                    public function fetch($mode)
+                    {
+                        if ($this->fails) {
+                            throw new LogicException('чтение невыполненного запроса');
+                        }
+
+                        return $this->row;
+                    }
+                };
+            }
 
             public function where($criteria)
             {
                 $this->criteria = $criteria;
+            }
+
+            public function select($columns)
+            {
+                $this->columns = $columns;
+            }
+
+            public function prepare()
+            {
+                return $this->columns !== '';
             }
         };
     }

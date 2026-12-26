@@ -97,6 +97,18 @@ final class PluginResolverTest extends TestCase
         self::assertSame('old();', $modx->objects['modPlugin'][0]->get('plugincode'));
     }
 
+    public function testUnchangedPluginIsNotSaved(): void
+    {
+        foreach ([['plugincode' => 'new_code();'], ['static' => 1]] as $plugin) {
+            $modx = $this->site($plugin);
+            $modx->objects['modPlugin'][0]->onSave = static function (): bool {
+                self::fail('плагин сохранён без изменений');
+            };
+
+            self::assertTrue($this->resolve($modx));
+        }
+    }
+
     public function testMissingFileChangesNothing(): void
     {
         unlink($this->file());

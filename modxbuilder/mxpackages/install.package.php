@@ -12,7 +12,7 @@ $modx->setLogTarget(XPDO_CLI_MODE ? 'ECHO' : 'HTML');
 $modx->setLogLevel(modX::LOG_LEVEL_INFO);
 $modx->user = $modx->getObject('modUser', 1);
 
-$signature = 'mxpackages-1.0.5-beta';
+$signature = 'mxpackages-1.0.6-beta';
 $scan = $modx->runProcessor('workspace/packages/scanlocal');
 if (!$scan || $scan->isError()) {
     fwrite(STDERR, 'Не удалось просканировать core/packages: '
