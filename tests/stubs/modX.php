@@ -81,8 +81,16 @@ class modX
         return $value;
     }
 
+    /** @var array<int, string> */
+    public $loadedClasses = [];
+
+    /** @var array<int, mixed> условия запросов newQuery() */
+    public $queries = [];
+
     public function loadClass($class)
     {
+        $this->loadedClasses[] = $class;
+
         return $class;
     }
 
@@ -93,6 +101,7 @@ class modX
 
     public function newQuery($class, $criteria = null)
     {
+        $this->queries[] = $criteria;
         $row = $class === 'modPlugin' ? ($this->pluginRows[$criteria['id'] ?? 0] ?? false) : false;
 
         return new class($row, $this->dbFails) {

@@ -43,4 +43,14 @@ class LivePluginsTest extends TestCase
         unset($plugins[7]);
         self::assertTrue(isset($plugins[7]));
     }
+
+    /** Без modScript ядро не найдёт родителя modPlugin; id из карты событий — строка. */
+    public function testQueryIsBuiltForKernel(): void
+    {
+        $modx = new \modX();
+        (new LivePlugins($modx))['7'];
+
+        self::assertSame(['modScript'], $modx->loadedClasses);
+        self::assertSame([['id' => 7]], $modx->queries);
+    }
 }
